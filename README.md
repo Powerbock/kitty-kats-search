@@ -10,10 +10,11 @@ The board's built-in search still finds older threads, but its server-side index
 - Title normalization plus token, phrase and recency ranking
 - Native-looking local results block on search pages, without an overlay or modal
 - Native board results stay visible and are never removed, hidden or reordered
-- Optional shared static index over HTTPS with CORS, plain JSON or gzip
+- Shared static index over HTTPS with CORS, plain JSON or gzip, hosted on GitHub and configured by default
 - Incremental updates from the forum's "New posts" page
 - Bounded daily scan of the first page of every allowlisted public forum when no shared index is available
 - Works with the native search form too, including XenForo's no-results response that leaves the URL unchanged
+- Maintainer crawler (`tools/crawl-index.mjs`) that collects public thread metadata from the forum's RSS feeds
 - Works in Chrome and Firefox through Tampermonkey or Violentmonkey
 - No tracking, telemetry, analytics or upload of local data
 
@@ -40,19 +41,17 @@ Indexed title: `Stefani - Undercover Angel 2 - 79 pictures - hi-res (16 Dec, 202
 
    https://raw.githubusercontent.com/Powerbock/kitty-kats-search/main/kitty-kats-title-search.user.js
 
-3. Open a normal search on kitty-kats.net, for example:
-
-   https://kitty-kats.net/search/?q=stefani+undercover+angel
+3. Open a normal search on kitty-kats.net and enter a query, for example `stefani undercover angel`. The shared index is loaded automatically on the first search page. You can also prefill the search form with `https://kitty-kats.net/search/?q=stefani+undercover+angel`, but XenForo only shows its native results after submitting the form.
 
 The userscript declares `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes` and `@grant none`. It uses standard browser APIs only (`fetch`, IndexedDB, `DOMParser`, `DecompressionStream`, `Intl`), so no userscript manager privileges are required.
 
 ## How it works
 
 ```text
-[Home server crawler] -- builds a 180-day public index
+[Home server crawler] -- RSS feeds + build-index.mjs -> 180-day public index
           |
           v
-[static shared index: HTTPS + CORS]  (optional; URL configurable)
+[static shared index: HTTPS + CORS]  (GitHub raw gh-pages branch; URL configurable)
           |
           v
 [userscript in Chrome/Firefox] -- imports and merges into IndexedDB
@@ -83,7 +82,7 @@ On other kitty-kats.net pages the script does nothing.
 - Results are restricted to threads whose last activity is inside the 180-day window and whose forum is allowlisted
 - Up to 100 local matches are shown per search page, with a note when more matches exist
 
-## Shared index (optional)
+## Shared index
 
 The shared index is a static, read-only JSON file (optionally gzip-compressed) containing thread metadata for the last 180 days across all allowlisted public forums. It is served over HTTPS with CORS, for example with this response header:
 
@@ -91,13 +90,17 @@ The shared index is a static, read-only JSON file (optionally gzip-compressed) c
 Access-Control-Allow-Origin: *
 ```
 
-The userscript itself does not host or upload anything. Index snapshots are not committed to this repository.
+The userscript loads this default snapshot on the first search page:
+
+https://raw.githubusercontent.com/Powerbock/kitty-kats-search/gh-pages/kk-title-index.json.gz
+
+The snapshot lives only on the orphan `gh-pages` branch of this repository and is force-pushed as a single generated commit. It is never committed to `main`.
 
 ### Configuring the URL
 
 There are two ways to configure the URL:
 
-1. **Per browser (recommended for users):** store an HTTPS URL in `localStorage` for the kitty-kats.net origin:
+1. **Per browser:** store an HTTPS URL in `localStorage` for the kitty-kats.net origin:
 
    ```js
    localStorage.setItem(
@@ -108,7 +111,7 @@ There are two ways to configure the URL:
 
    Remove the override with `localStorage.removeItem('kk_title_search.sharedIndexUrl')`. Only HTTPS URLs are accepted. A plain `http://` URL is ignored.
 
-2. **Default in the userscript:** set `SHARED_INDEX_URL` near the top of `kitty-kats-title-search.user.js`. The default is empty, which disables the shared index. A `localStorage` override takes precedence. Because script updates replace the file, a maintainer-provided default is best set in the repository.
+2. **Default in the userscript:** `SHARED_INDEX_URL` near the top of `kitty-kats-title-search.user.js` points to the GitHub raw snapshot above. A `localStorage` override takes precedence.
 
 Plain `.json` and gzip-compressed files are supported. Gzip is detected by its magic bytes, not by the file extension, so a host that serves `.json.gz` with `Content-Encoding: gzip` also works. Index payloads are bounded in size before reading and after decompression (10 MiB compressed, 50 MiB decoded).
 
@@ -116,15 +119,32 @@ The exact format, field list, validation rules and an example are in [docs/index
 
 ### Building an index snapshot
 
-Crawling the forum is intentionally kept outside this repository. A separate crawler can export the public thread metadata it collected, and this repository's tool filters and minimizes it:
+The maintainer crawler reads the public XenForo RSS feeds (global latest activity, global newest threads and both variants of every allowlisted public forum feed). It stores only thread metadata and ignores `<content:encoded>` post bodies. A previous `exports/crawl.json` is merged so repeated runs accumulate coverage:
 
 ```powershell
+npm run crawl:index
 node tools/build-index.mjs `
   --input exports/crawl.json `
   --output exports/kk-title-index.json `
   --gzip `
   --now 2026-12-16T12:00:00Z
 ```
+
+The crawler requests feeds sequentially with a 1 second delay by default (`--delay-ms`), backs off on errors and stops early after a Cloudflare block while keeping partial results. Some networks may receive Cloudflare blocks for individual forum feeds; the global feeds are fetched first so the export still contains recent threads across forums.
+
+To publish the generated `.json.gz` snapshot to GitHub, force-push it as a single orphan commit to the `gh-pages` branch. Never commit `exports/` or the snapshot to `main`:
+
+```powershell
+git clone --no-checkout https://github.com/Powerbock/kitty-kats-search.git gh-pages-publish
+cd gh-pages-publish
+git checkout --orphan gh-pages
+Copy-Item ..\kitty-kats-search\exports\kk-title-index.json.gz .
+git add -f kk-title-index.json.gz
+git commit -m "Publish Kitty-Kats title index snapshot"
+git push --force origin gh-pages
+```
+
+`build-index.mjs` options:
 
 - `--input` accepts a raw JSON array or an object with a `threads` array.
 - Each input thread uses the canonical fields `id`, `slug`, `title`, optional `prefix` and `author`, `startedAt`, `lastActivityAt` (epoch milliseconds) and `forumId`.
@@ -172,6 +192,7 @@ node --check kitty-kats-title-search.user.js
 ```text
 kitty-kats-title-search.user.js   userscript (single file, no runtime dependencies)
 tests/                            Node tests, HTML fixtures and helpers
+tools/crawl-index.mjs             maintainer RSS crawler for the public thread metadata
 tools/build-index.mjs             maintainer tool for minimal public index snapshots
 docs/index-format.md              shared index schema, validation and hosting notes
 package.json                      npm scripts and dev dependencies
@@ -182,8 +203,9 @@ LICENSE
 
 ### Test coverage
 
-- XenForo thread-list and "New posts" parsing using kitty-kats.net fixtures
+- XenForo thread-list, "New posts" and RSS parsing using kitty-kats.net fixtures
 - Private forum exclusion and Cloudflare challenge detection
+- RSS crawler URL coverage, merge behavior, challenge stop and CLI export
 - Normalization, AND search, stop words, phrase/recency ranking and the 180-day window
 - Mandatory regression: `stefani undercover angel` finds thread `2938029` with the exact canonical URL
 - IndexedDB schema, upserts, pruning, shared index validation, JSON/gzip decoding, TTL and fallback

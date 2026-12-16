@@ -240,15 +240,16 @@ test('resolveSharedIndexUrl accepts only HTTPS and lets localStorage override th
     },
   };
 
-  assert.equal(api.resolveSharedIndexUrl(null), '');
-  assert.equal(api.resolveSharedIndexUrl(storageWith('')), '');
+  assert.match(api.SHARED_INDEX_URL, /^https:\/\/raw\.githubusercontent\.com\/Powerbock\/kitty-kats-search\/gh-pages\//);
+  assert.equal(api.resolveSharedIndexUrl(null), api.SHARED_INDEX_URL);
+  assert.equal(api.resolveSharedIndexUrl(storageWith('')), api.SHARED_INDEX_URL);
   assert.equal(
     api.resolveSharedIndexUrl(storageWith('https://index.example.org/kk-title-index.json.gz')),
     'https://index.example.org/kk-title-index.json.gz',
   );
   assert.equal(api.resolveSharedIndexUrl(storageWith('http://index.example.org/kk-title-index.json')), '');
   assert.equal(api.resolveSharedIndexUrl(storageWith('not a url')), '');
-  assert.equal(api.resolveSharedIndexUrl(throwingStorage), '');
+  assert.equal(api.resolveSharedIndexUrl(throwingStorage), api.SHARED_INDEX_URL);
 });
 
 test('decodes plain and gzip-compressed shared indexes', async () => {

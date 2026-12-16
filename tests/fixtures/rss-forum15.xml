@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:slash="http://purl.org/rss/1.0/modules/slash/">
+  <channel>
+    <title>Picture (Thumbs) Posts &amp; RAR-files</title>
+    <description>Forum software by XenForo</description>
+    <link>https://kitty-kats.net/</link>
+    <atom:link rel="self" type="application/rss+xml" href="https://kitty-kats.net/forums/picture-thumbs-posts-rar-files.15/index.rss"/>
+    <item>
+      <title>Stefani - Undercover Angel 2 - 79 pictures - hi-res (16 Dec, 2026)</title>
+      <pubDate>Wed, 16 Dec 2026 08:23:29 +0000</pubDate>
+      <link>https://kitty-kats.net/threads/stefani-undercover-angel-2-79-pictures-hi-res-16-dec-2026.2938029/</link>
+      <guid>https://kitty-kats.net/threads/stefani-undercover-angel-2-79-pictures-hi-res-16-dec-2026.2938029/</guid>
+      <author>invalid@example.com (Allin)</author>
+      <dc:creator>Allin</dc:creator>
+      <content:encoded><![CDATA[<div class="bbWrapper">SECRET_POST_BODY_MARKER</div>]]></content:encoded>
+      <slash:comments>0</slash:comments>
+    </item>
+  </channel>
+</rss>

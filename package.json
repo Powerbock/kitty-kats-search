@@ -11,7 +11,8 @@
   "scripts": {
     "test": "node --test",
     "check": "node --check kitty-kats-title-search.user.js",
-    "build:index": "node tools/build-index.mjs"
+    "build:index": "node tools/build-index.mjs",
+    "crawl:index": "node tools/crawl-index.mjs"
   },
   "devDependencies": {
     "fake-indexeddb": "^6.2.9",

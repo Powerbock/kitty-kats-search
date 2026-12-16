@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:slash="http://purl.org/rss/1.0/modules/slash/">
+  <channel>
+    <title>Kitty Kats Forum</title>
+    <description>Forum software by XenForo</description>
+    <link>https://kitty-kats.net/</link>
+    <atom:link rel="self" type="application/rss+xml" href="https://kitty-kats.net/forums/-/index.rss"/>
+    <item>
+      <title>Stefani - Undercover Angel 2 - 79 pictures - hi-res (16 Dec, 2026)</title>
+      <pubDate>Wed, 16 Dec 2026 08:23:29 +0000</pubDate>
+      <link>https://kitty-kats.net/threads/stefani-undercover-angel-2-79-pictures-hi-res-16-dec-2026.2938029/</link>
+      <guid>https://kitty-kats.net/threads/stefani-undercover-angel-2-79-pictures-hi-res-16-dec-2026.2938029/</guid>
+      <author>invalid@example.com (Allin)</author>
+      <category domain="https://kitty-kats.net/forums/picture-thumbs-posts-rar-files.15/"><![CDATA[Picture (Thumbs) Posts & RAR-files]]></category>
+      <dc:creator>Allin</dc:creator>
+      <content:encoded><![CDATA[<div class="bbWrapper">SECRET_POST_BODY_MARKER</div>]]></content:encoded>
+      <slash:comments>0</slash:comments>
+    </item>
+    <item>
+      <title>Members Only Thread</title>
+      <pubDate>Wed, 16 Dec 2026 10:00:00 +0000</pubDate>
+      <link>https://kitty-kats.net/threads/members-only-thread.2938000/</link>
+      <guid>https://kitty-kats.net/threads/members-only-thread.2938000/</guid>
+      <author>invalid@example.com (Hidden)</author>
+      <category domain="https://kitty-kats.net/forums/the-twilight-zone.300/"><![CDATA[The Twilight Zone]]></category>
+      <dc:creator>Hidden</dc:creator>
+      <content:encoded><![CDATA[<div class="bbWrapper">Never indexed</div>]]></content:encoded>
+      <slash:comments>0</slash:comments>
+    </item>
+    <item>
+      <title>Nell - Time to Relax - 08-04-23 - 86 pictures - 3500px</title>
+      <pubDate>Wed, 16 Dec 2026 17:39:13 +0000</pubDate>
+      <link>https://kitty-kats.net/threads/nell-time-to-relax-08-04-23-86-pictures-3500px.2938070/</link>
+      <guid>https://kitty-kats.net/threads/nell-time-to-relax-08-04-23-86-pictures-3500px.2938070/</guid>
+      <author>invalid@example.com (x-Rain)</author>
+      <category domain="https://kitty-kats.net/forums/picture-thumbs-posts-rar-files.15/"><![CDATA[Picture (Thumbs) Posts & RAR-files]]></category>
+      <dc:creator>x-Rain</dc:creator>
+      <content:encoded><![CDATA[<div class="bbWrapper">SECRET_POST_BODY_MARKER</div>]]></content:encoded>
+      <slash:comments>0</slash:comments>
+    </item>
+  </channel>
+</rss>

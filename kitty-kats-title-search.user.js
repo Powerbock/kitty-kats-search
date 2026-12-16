@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kitty-Kats Title Search
 // @namespace    https://github.com/Powerbock/kitty-kats-search
-// @version      1.0.0
+// @version      1.0.1
 // @description  Adds a local 180-day thread title index to kitty-kats.net search.
 // @author       Powerbock
 // @match        https://kitty-kats.net/*
@@ -21,10 +21,11 @@
   const WINDOW_DAYS = 180;
   const DAY_MS = 24 * 60 * 60 * 1000;
 
-  // Optional shared static index. Use an HTTPS URL that sends CORS headers.
+  // Shared static index. Use an HTTPS URL that sends CORS headers.
   // A per-browser override can be stored in localStorage under
-  // SHARED_INDEX_URL_STORAGE_KEY.
-  const SHARED_INDEX_URL = '';
+  // SHARED_INDEX_URL_STORAGE_KEY. The default file is published to the
+  // orphan "gh-pages" branch of the public repository.
+  const SHARED_INDEX_URL = 'https://raw.githubusercontent.com/Powerbock/kitty-kats-search/gh-pages/kk-title-index.json.gz';
   const SHARED_INDEX_URL_STORAGE_KEY = 'kk_title_search.sharedIndexUrl';
   const SHARED_INDEX_MAX_AGE_MS = 6 * 60 * 60 * 1000;
   const SHARED_INDEX_RETRY_MS = 15 * 60 * 1000;
@@ -493,6 +494,89 @@
         author,
         startedAt: startedAt === null ? lastActivityAt : startedAt,
         lastActivityAt: lastActivityAt === null ? startedAt : lastActivityAt,
+        forumId: forum.id,
+      }, { allowedForums });
+      if (!record) {
+        continue;
+      }
+      const previous = parsed.get(record.id);
+      if (!previous || record.lastActivityAt >= previous.lastActivityAt) {
+        parsed.set(record.id, record);
+      }
+    }
+    return [...parsed.values()];
+  }
+
+  function parseRssFeed(xmlText, {
+    defaultForum = null,
+    allowedForums = PUBLIC_FORUMS,
+    DOMParserImpl = typeof DOMParser === 'function' ? DOMParser : null,
+  } = {}) {
+    if (typeof DOMParserImpl !== 'function' || typeof xmlText !== 'string' || !xmlText.trim()) {
+      return [];
+    }
+    let doc;
+    try {
+      doc = new DOMParserImpl().parseFromString(xmlText, 'text/xml');
+    } catch {
+      return [];
+    }
+    if (!doc || doc.getElementsByTagName('parsererror').length) {
+      return [];
+    }
+    const childByNames = (element, names) => {
+      for (const child of Array.from(element.children || [])) {
+        if (names.includes(child.localName) || names.includes(child.tagName) || names.includes(child.nodeName)) {
+          return child;
+        }
+      }
+      return null;
+    };
+    const textOf = (element) => (element ? collapseWhitespace(element.textContent) : '');
+    const parsed = new Map();
+    for (const item of Array.from(doc.getElementsByTagName('item'))) {
+      const title = textOf(childByNames(item, ['title']));
+      const linkText = textOf(childByNames(item, ['link']));
+      const guidText = textOf(childByNames(item, ['guid']));
+      const threadPath = parseThreadUrl(linkText || guidText);
+      if (!title || !threadPath) {
+        continue;
+      }
+      const publishedAt = Date.parse(textOf(childByNames(item, ['pubDate'])));
+      if (!Number.isFinite(publishedAt)) {
+        continue;
+      }
+
+      let forum = defaultForum;
+      const category = childByNames(item, ['category']);
+      const domain = category && category.getAttribute('domain');
+      if (domain) {
+        try {
+          const forumUrl = new URL(domain, `${SITE_ORIGIN}/`);
+          const forumId = forumUrl.origin === SITE_ORIGIN ? parseForumId(forumUrl.pathname) : null;
+          if (!forumId) {
+            continue;
+          }
+          forum = { id: forumId, label: collapseWhitespace(category.textContent) };
+        } catch {
+          continue;
+        }
+      }
+      if (!forum || !forum.id) {
+        continue;
+      }
+
+      const creator = textOf(childByNames(item, ['creator', 'dc:creator']));
+      const authorFallback = textOf(childByNames(item, ['author']));
+      const author = creator || (/\(([^()]+)\)\s*$/.exec(authorFallback) || [])[1] || authorFallback;
+      const record = normalizeThreadRecord({
+        id: threadPath.id,
+        slug: threadPath.slug,
+        title,
+        prefix: '',
+        author,
+        startedAt: publishedAt,
+        lastActivityAt: publishedAt,
         forumId: forum.id,
       }, { allowedForums });
       if (!record) {
@@ -1483,6 +1567,7 @@
     searchThreads,
     detectChallenge,
     parseThreadList,
+    parseRssFeed,
     findNextPageUrl,
     openDatabase,
     getAllThreads,
