@@ -149,8 +149,6 @@ test('crawl CLI parses options, writes an export and validates arguments', async
       ? textResponse(GLOBAL_XML)
       : textResponse(FORUM_XML));
 
-    const previousAllowed = { ...api.PUBLIC_FORUMS };
-    void previousAllowed;
     const code = await runCli(['--output', output, '--delay-ms', '0', '--now', new Date(FIXED_NOW).toISOString()], {
       stdout: { write: (chunk) => { stdout += chunk; } },
       stderr: { write: (chunk) => { stderr += chunk; } },
