@@ -188,7 +188,7 @@ export function createSocksFetcher({
   proxyUrl,
   python = process.env.KK_PYTHON || 'python3',
   helperPath = HELPER_PATH,
-  retries = 4,
+  retries = 6,
   delaySeconds = 1.5,
   timeoutMs = 60000,
   env = process.env,
