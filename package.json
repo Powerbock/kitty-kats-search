@@ -12,7 +12,9 @@
     "test": "node --test",
     "check": "node --check kitty-kats-title-search.user.js",
     "build:index": "node tools/build-index.mjs",
-    "crawl:index": "node tools/crawl-index.mjs"
+    "crawl:index": "node tools/crawl-index.mjs",
+    "crawl:html": "node tools/crawl-html.mjs",
+    "update:rss": "node tools/crawl-index.mjs --global-only && node tools/build-index.mjs --input exports/crawl.json --output exports/kk-title-index.json --gzip"
   },
   "devDependencies": {
     "fake-indexeddb": "^6.2.9",

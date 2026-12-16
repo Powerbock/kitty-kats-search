@@ -57,7 +57,8 @@ This repository contains a public userscript that restores title search for rece
 - Static JSON, preferably gzip-compressed, served over HTTPS with CORS.
 - Minimal fields only; no secrets, tokens, post content or images.
 - 180-day window across allowed public forums only.
-- `tools/crawl-index.mjs` is the maintainer RSS crawler. It reads global and per-forum public RSS feeds sequentially with a delay, ignores `<content:encoded>`, merges an existing `exports/crawl.json`, stops early on a Cloudflare block keeping partial results, and never crawls login-only sections.
+- `tools/crawl-index.mjs` is the maintainer RSS crawler. It reads global and per-forum public RSS feeds sequentially with a delay, ignores `<content:encoded>`, merges an existing `exports/crawl.json` preserving earlier start dates and prefixes, stops early on a Cloudflare block keeping partial results, and never crawls login-only sections. `--global-only` refreshes from the two global feeds for frequent incremental updates.
+- `tools/crawl-html.mjs` is the maintainer HTML backfill crawler. It walks the public forum thread lists page by page until the 180-day cutoff, merges checkpoints into `exports/crawl.json`, stops on a Cloudflare block, and optionally fetches through a SOCKS5 proxy via `tools/socks_fetch.py` (`--socks5-file`, `--proxy` or `KK_SOCKS5_PROXY`). It never crawls login-only sections or post bodies.
 - `tools/build-index.mjs` is the only builder. It performs no network access, rejects/ignores non-allowlisted forums, bounds the window, deduplicates by id, strips unknown fields and optionally writes gzip.
 - Do not commit changing index snapshots, generated exports, secrets or local helper files to `main`. The generated snapshot is published only to the Cloudflare Pages project `kitty-kats-title-index` for the default Pages URL.
 
@@ -80,6 +81,8 @@ This repository contains a public userscript that restores title search for rece
 - `kitty-kats-title-search.user.js` – userscript
 - `tests/` – Node tests, helpers and HTML fixtures
 - `tools/crawl-index.mjs` – maintainer RSS crawler for the public crawl export
+- `tools/crawl-html.mjs` – maintainer HTML 180-day backfill crawler
+- `tools/socks_fetch.py` – optional SOCKS5 fetch helper for the HTML crawler
 - `tools/build-index.mjs` – shared-index build/export CLI
 - `docs/index-format.md` – shared index schema and hosting notes
 - `package.json`, `package-lock.json` – npm scripts and dev dependencies

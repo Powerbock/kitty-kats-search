@@ -92,7 +92,7 @@ Recommended:
 node tools/build-index.mjs --input exports/crawl.json --output exports/kk-title-index.json --gzip
 ```
 
-Input can be a JSON array of thread records or an object with a `threads` array. Extra fields are ignored, so a richer crawler export can be passed directly. The tool filters by the built-in public forum allowlist, the 180-day window and keeps the newest copy of each thread id, then writes compact JSON and optionally `<output>.gz`.
+Input can be a JSON array of thread records or an object with a `threads` array. Extra fields are ignored, so a richer crawler export can be passed directly. The possible sources are `tools/crawl-html.mjs` for the full 180-day backfill from forum thread lists and `tools/crawl-index.mjs` (including `--global-only`) for RSS refreshes; both write `exports/crawl.json`. The tool filters by the built-in public forum allowlist, the 180-day window and keeps the newest copy of each thread id, then writes compact JSON and optionally `<output>.gz`.
 
 ## Why some forums are absent
 

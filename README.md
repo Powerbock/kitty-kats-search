@@ -119,10 +119,25 @@ The exact format, field list, validation rules and an example are in [docs/index
 
 ### Building an index snapshot
 
-The maintainer crawler reads the public XenForo RSS feeds (global latest activity, global newest threads and both variants of every allowlisted public forum feed). It stores only thread metadata and ignores `<content:encoded>` post bodies. A previous `exports/crawl.json` is merged so repeated runs accumulate coverage:
+The first full 180-day index comes from the public forum thread lists via the HTML backfill crawler. It walks `/forums/<slug>.<id>/page-N` down to the 180-day activity cutoff, stores only thread metadata and checkpoints into `exports/crawl.json` while running:
 
 ```powershell
-npm run crawl:index
+npm run crawl:html
+# optional, when the direct connection is blocked:
+node tools/crawl-html.mjs --socks5-file socks5.txt --python python3
+```
+
+The optional SOCKS5 helper `tools/socks_fetch.py` needs `python3 -m pip install "httpx[socks]"`. The `--socks5-file` format is three lines: `host:port`, username, password. Credentials are read from the file/environment, never written to the export. Requests are sequential with a 1 second delay (`--delay-ms`) and stop on a Cloudflare block while keeping partial results.
+
+Frequent incremental updates then use only the two global RSS feeds (`--global-only`), which is lightweight and works directly:
+
+```powershell
+node tools/crawl-index.mjs --global-only --output exports/crawl.json
+```
+
+After either crawl, build the minimal gzip index:
+
+```powershell
 node tools/build-index.mjs `
   --input exports/crawl.json `
   --output exports/kk-title-index.json `
@@ -130,7 +145,7 @@ node tools/build-index.mjs `
   --now 2026-12-16T12:00:00Z
 ```
 
-The crawler requests feeds sequentially with a 1 second delay by default (`--delay-ms`), backs off on errors and stops early after a Cloudflare block while keeping partial results. Some networks may receive Cloudflare blocks for individual forum feeds; the global feeds are fetched first so the export still contains recent threads across forums.
+`npm run update:rss` runs the global RSS refresh and the build in one step. Merging preserves the earlier `startedAt` and non-empty `prefix` metadata from the HTML backfill when an RSS record updates a thread. Both crawlers ignore `<content:encoded>` post bodies and never crawl login-only sections.
 
 To publish the generated `.json.gz` snapshot to Cloudflare Pages, upload a directory containing the snapshot and a `_headers` file with `Access-Control-Allow-Origin: *`. Authenticate Wrangler with `npx wrangler login` or `CLOUDFLARE_API_TOKEN` plus `CLOUDFLARE_ACCOUNT_ID`, then create the project once and deploy:
 
@@ -189,7 +204,9 @@ node --check kitty-kats-title-search.user.js
 ```text
 kitty-kats-title-search.user.js   userscript (single file, no runtime dependencies)
 tests/                            Node tests, HTML fixtures and helpers
-tools/crawl-index.mjs             maintainer RSS crawler for the public thread metadata
+tools/crawl-html.mjs              maintainer HTML 180-day backfill crawler
+tools/crawl-index.mjs             maintainer RSS crawler and global incremental refresh
+tools/socks_fetch.py              optional SOCKS5 fetch helper for the HTML crawler
 tools/build-index.mjs             maintainer tool for minimal public index snapshots
 docs/index-format.md              shared index schema, validation and hosting notes
 package.json                      npm scripts and dev dependencies
@@ -202,7 +219,7 @@ LICENSE
 
 - XenForo thread-list, "New posts" and RSS parsing using kitty-kats.net fixtures
 - Private forum exclusion and Cloudflare challenge detection
-- RSS crawler URL coverage, merge behavior, challenge stop and CLI export
+- RSS and HTML crawlers: URL coverage, pagination/cutoff, merge metadata preservation, challenge stop and CLI export
 - Normalization, AND search, stop words, phrase/recency ranking and the 180-day window
 - Mandatory regression: `stefani undercover angel` finds thread `2938029` with the exact canonical URL
 - IndexedDB schema, upserts, pruning, shared index validation, JSON/gzip decoding, TTL and fallback

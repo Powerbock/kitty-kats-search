@@ -88,6 +88,7 @@ Options:
   --output <file>   Crawl export path (default: exports/crawl.json)
   --input <file>    Previous crawl export to merge (default: --output if it exists)
   --delay-ms <ms>   Delay between requests (default: ${DEFAULT_DELAY_MS})
+  --global-only     Only fetch the global latest/newest feeds (fast RSS refresh)
   --now <date>      Override crawl time (ISO date)
   --help            Show this help
 `;
@@ -108,12 +109,15 @@ export function parseArgs(argv) {
     output: path.join('exports', 'crawl.json'),
     delayMs: DEFAULT_DELAY_MS,
     now: new Date(),
+    globalOnly: false,
     help: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--help' || arg === '-h') {
       options.help = true;
+    } else if (arg === '--global-only') {
+      options.globalOnly = true;
     } else if (arg === '--input' || arg === '--output' || arg === '--delay-ms' || arg === '--now') {
       const value = argv[index + 1];
       if (!value || value.startsWith('--')) {
@@ -210,9 +214,19 @@ export function mergeThreads(previousThreads, newThreads, { allowedForums = api.
       continue;
     }
     const previous = merged.get(record.id);
-    if (!previous || record.lastActivityAt >= previous.lastActivityAt) {
+    if (!previous) {
       merged.set(record.id, record);
+      continue;
     }
+    const newer = record.lastActivityAt >= previous.lastActivityAt ? record : previous;
+    const older = newer === record ? previous : record;
+    merged.set(record.id, {
+      ...newer,
+      startedAt: Math.min(previous.startedAt, record.startedAt),
+      lastActivityAt: Math.max(previous.lastActivityAt, record.lastActivityAt),
+      prefix: newer.prefix || older.prefix || '',
+      author: newer.author || older.author || '',
+    });
   }
   return [...merged.values()].sort((a, b) => b.lastActivityAt - a.lastActivityAt || Number(b.id) - Number(a.id));
 }
@@ -225,6 +239,7 @@ export async function crawlRssIndex({
   allowedForums = api.PUBLIC_FORUMS,
   forumSlugs = PUBLIC_FORUM_SLUGS,
   previousThreads = [],
+  globalOnly = false,
   onProgress = null,
 } = {}) {
   const forumIds = Object.keys(allowedForums).map(Number).filter((id) => Object.prototype.hasOwnProperty.call(forumSlugs, id));
@@ -268,7 +283,7 @@ export async function crawlRssIndex({
     }
 
     for (const forumId of forumIds) {
-      if (stopped) {
+      if (stopped || globalOnly) {
         break;
       }
       const urls = forumFeedUrls(forumId, forumSlugs);
@@ -371,6 +386,7 @@ export async function runCli(argv, { stdout = process.stdout, stderr = process.s
     delayMs: options.delayMs,
     sleep,
     previousThreads,
+    globalOnly: options.globalOnly,
     onProgress: ({ scanned, total }) => {
       if (scanned > 0 && (scanned % 10 === 0 || scanned === total)) {
         stdout.write(`Scanned ${scanned}/${total} forums\n`);

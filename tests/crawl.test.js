@@ -57,6 +57,57 @@ test('mergeThreads keeps the newest copy of each thread id', () => {
   assert.equal(merged[0].title, 'New Copy');
 });
 
+test('mergeThreads preserves the earlier start date and prefix from a fuller record', () => {
+  const htmlRecord = makeThread({
+    id: '2940003',
+    slug: 'news-set',
+    title: 'Old Title',
+    prefix: 'MPL Studios',
+    author: 'Allin',
+    startedAt: FIXED_NOW - 10 * api.DAY_MS,
+    lastActivityAt: FIXED_NOW - 2 * api.DAY_MS,
+  });
+  const rssRecord = makeThread({
+    id: '2940003',
+    slug: 'news-set',
+    title: 'New Title',
+    prefix: '',
+    author: '',
+    startedAt: FIXED_NOW - api.DAY_MS,
+    lastActivityAt: FIXED_NOW - 60 * 60 * 1000,
+  });
+  const [merged] = mergeThreads([htmlRecord], [rssRecord]);
+  assert.equal(merged.title, 'New Title');
+  assert.equal(merged.lastActivityAt, rssRecord.lastActivityAt);
+  assert.equal(merged.startedAt, htmlRecord.startedAt);
+  assert.equal(merged.prefix, 'MPL Studios');
+  assert.equal(merged.author, 'Allin');
+});
+
+test('crawlRssIndex globalOnly fetches only the two global feeds', async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    return textResponse(GLOBAL_XML);
+  };
+  const result = await crawlRssIndex({
+    fetchImpl,
+    now: FIXED_NOW,
+    delayMs: 0,
+    sleep: async () => {},
+    allowedForums: { 15: api.PUBLIC_FORUMS[15], 118: api.PUBLIC_FORUMS[118] },
+    forumSlugs: { 15: PUBLIC_FORUM_SLUGS[15], 118: PUBLIC_FORUM_SLUGS[118] },
+    globalOnly: true,
+  });
+  assert.equal(result.requests, 2);
+  assert.deepEqual(calls, [
+    'https://kitty-kats.net/forums/-/index.rss',
+    'https://kitty-kats.net/forums/-/index.rss?order=post_date',
+  ]);
+  assert.equal(result.forumsScanned, 0);
+  assert.equal(result.threads.some((thread) => thread.id === REGRESSION_ID), true);
+});
+
 test('crawlRssIndex fetches the global and both per-forum feeds and merges previous threads', async () => {
   const calls = [];
   const fetchImpl = async (url) => {
