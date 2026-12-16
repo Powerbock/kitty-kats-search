@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Search | Kitty Kats Forum</title>
+</head>
+<body class="p-body">
+  <div class="p-body-inner">
+    <div class="p-body-pageContent">
+      <form action="/search/search" method="post" class="block" data-xf-init="ajax-submit">
+        <div class="block-container">
+          <h2 class="block-tabHeader tabs hScroller">
+            <span class="hScroller-scroll">
+              <a href="/search/" class="tabs-tab is-active">Search everything</a>
+              <a href="/search/?type=post" class="tabs-tab">Search threads</a>
+            </span>
+          </h2>
+          <div class="block-body">
+            <dl class="formRow formRow--input">
+              <dt><label class="formRow-label" for="keywords">Keywords</label></dt>
+              <dd><input type="search" class="input" name="keywords" value="stefani undercover angel" id="keywords"></dd>
+            </dl>
+          </div>
+          <dl class="formRow formSubmitRow formSubmitRow--sticky">
+            <dt></dt>
+            <dd><button type="submit" class="button--primary button"><span class="button-text">Search</span></button></dd>
+          </dl>
+        </div>
+        <input type="hidden" name="search_type" value="">
+        <input type="hidden" name="_xfToken" value="test-token">
+      </form>
+    </div>
+  </div>
+</body>
+</html>

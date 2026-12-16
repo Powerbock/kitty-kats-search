@@ -1,0 +1,367 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { gzipSync } from 'node:zlib';
+import {
+  api,
+  FIXED_NOW,
+  REGRESSION_ID,
+  REGRESSION_TITLE,
+  REGRESSION_URL,
+  binaryResponse,
+  fixture,
+  fixtureDom,
+  htmlDom,
+  htmlResponse,
+  makeIdb,
+  makeSharedIndex,
+  makeThread,
+  regressionThread,
+  uniqueDbName,
+} from './helpers.js';
+
+async function seedDatabase(idb, dbName, threads) {
+  const db = await api.openDatabase(idb, dbName);
+  try {
+    await api.upsertThreads(db, threads);
+  } finally {
+    db.close();
+  }
+}
+
+const SEARCH_URL = 'https://kitty-kats.net/search/?q=stefani+undercover+angel';
+
+test('injects local results below the search form and leaves the native search page untouched', async () => {
+  const idb = makeIdb();
+  const dbName = uniqueDbName('kk_ui');
+  await seedDatabase(idb, dbName, [
+    regressionThread(),
+    makeThread({ id: '2946000', slug: 'unrelated-thread', title: 'Unrelated Title' }),
+  ]);
+
+  const dom = fixtureDom('search-page.html', SEARCH_URL);
+  const doc = dom.window.document;
+  const pageContent = doc.querySelector('.p-body-pageContent');
+  const originalForm = doc.querySelector('form.block');
+  const originalFormHtml = originalForm.outerHTML;
+
+  const result = await api.runSearchPage({
+    doc,
+    locationObj: dom.window.location,
+    idb,
+    dbName,
+    autoSync: false,
+    now: () => FIXED_NOW,
+  });
+
+  assert.equal(result.status, 'done');
+  assert.equal(result.query, 'stefani undercover angel');
+  assert.equal(result.total, 1);
+  assert.equal(result.threadCount, 2);
+
+  const block = doc.getElementById('kk-title-search-results');
+  assert.ok(block, 'local results block exists');
+  assert.equal(block.tagName, 'SECTION');
+  assert.equal(block.classList.contains('block'), true);
+  assert.equal(pageContent.children.length, 2);
+  assert.equal(pageContent.children[0], originalForm);
+  assert.equal(pageContent.children[1], block);
+  assert.equal(originalForm.outerHTML, originalFormHtml);
+  assert.equal(originalForm.hidden, false);
+
+  const link = block.querySelector(`a[href="${REGRESSION_URL}"]`);
+  assert.ok(link, 'regression link exists');
+  assert.equal(link.textContent, REGRESSION_TITLE);
+  assert.match(block.textContent, /Local title matches \(1\)/);
+  assert.match(block.textContent, /MPL Studios/);
+  assert.match(block.textContent, /Forum: Picture \(Thumbs\) Posts & RAR-files/);
+  assert.match(block.textContent, /Author: Allin/);
+  assert.match(block.textContent, /Local index: 2 threads within 180 days\./);
+  assert.equal(doc.querySelectorAll('form.block').length, 1);
+
+  assert.equal(doc.querySelectorAll('.modal, .overlay, [role="dialog"], .kk-title-search__overlay').length, 0);
+  assert.equal(block.hasAttribute('style'), false);
+  const style = doc.getElementById('kk-title-search-style');
+  assert.ok(style);
+  assert.doesNotMatch(style.textContent, /position:\s*(fixed|absolute)/);
+  assert.doesNotMatch(dom.window.getComputedStyle(block).position, /fixed|absolute/);
+});
+
+test('injects above native board results and keeps them visible and unchanged', async () => {
+  const idb = makeIdb();
+  const dbName = uniqueDbName('kk_ui');
+  await seedDatabase(idb, dbName, [regressionThread()]);
+
+  const dom = fixtureDom('search-results.html', 'https://kitty-kats.net/search/41320655/?q=stefani+undercover+angel');
+  const doc = dom.window.document;
+  const pageContent = doc.querySelector('.p-body-pageContent');
+  const nativeResults = doc.getElementById('native-board-results');
+  const nativeHtml = nativeResults.outerHTML;
+  const nativeText = nativeResults.textContent;
+
+  const result = await api.runSearchPage({
+    doc,
+    locationObj: dom.window.location,
+    idb,
+    dbName,
+    autoSync: false,
+    now: () => FIXED_NOW,
+  });
+
+  assert.equal(result.status, 'done');
+  assert.equal(result.total, 1);
+  assert.equal(pageContent.children.length, 2);
+  assert.equal(pageContent.children[0].id, 'kk-title-search-results');
+  assert.equal(pageContent.children[1], nativeResults);
+  assert.equal(doc.getElementById('native-board-results').outerHTML, nativeHtml);
+  assert.equal(doc.getElementById('native-board-results').textContent, nativeText);
+  assert.equal(nativeResults.hidden, false);
+  assert.equal(nativeResults.hasAttribute('style'), false);
+  assert.equal(doc.body.contains(nativeResults), true);
+  assert.match(nativeResults.textContent, /Older Board Result/);
+});
+
+test('injects above native results when a search form is also present', async () => {
+  const idb = makeIdb();
+  const dbName = uniqueDbName('kk_ui');
+  await seedDatabase(idb, dbName, [regressionThread()]);
+
+  const dom = fixtureDom('search-page.html', 'https://kitty-kats.net/search/41320655/?q=stefani+undercover+angel');
+  const doc = dom.window.document;
+  const nativeTemplate = htmlDom(fixture('search-results.html')).window.document.getElementById('native-board-results');
+  const importedNative = doc.importNode(nativeTemplate, true);
+  const pageContent = doc.querySelector('.p-body-pageContent');
+  pageContent.appendChild(importedNative);
+  const form = pageContent.querySelector('form.block');
+
+  await api.runSearchPage({
+    doc,
+    locationObj: dom.window.location,
+    idb,
+    dbName,
+    autoSync: false,
+    now: () => FIXED_NOW,
+  });
+
+  const block = doc.getElementById('kk-title-search-results');
+  assert.deepEqual([...pageContent.children], [form, block, importedNative]);
+  assert.equal(importedNative.hidden, false);
+});
+
+test('renders indexed titles as text, never as markup', async () => {
+  const idb = makeIdb();
+  const dbName = uniqueDbName('kk_ui');
+  const hostileTitle = 'Angel <img src=x onerror="window.pwned=1"> <script>window.pwned=2</script>';
+  await seedDatabase(idb, dbName, [
+    makeThread({
+      id: '2946100',
+      slug: 'hostile-title',
+      title: hostileTitle,
+      author: '<b onmouseover="window.pwned=3">BadAuthor</b>',
+      prefix: '<i>BadPrefix</i>',
+    }),
+  ]);
+
+  const dom = fixtureDom('search-page.html', 'https://kitty-kats.net/search/?q=angel');
+  const doc = dom.window.document;
+  await api.runSearchPage({
+    doc,
+    locationObj: dom.window.location,
+    idb,
+    dbName,
+    autoSync: false,
+    now: () => FIXED_NOW,
+  });
+
+  const block = doc.getElementById('kk-title-search-results');
+  assert.ok(block);
+  assert.equal(block.querySelectorAll('img, script, i').length, 0);
+  assert.equal(block.querySelectorAll('b').length, 0);
+  const link = block.querySelector('a[href$=".2946100/"]');
+  assert.equal(link.textContent, hostileTitle);
+  assert.match(block.textContent, /<i>BadPrefix<\/i>/);
+  assert.match(block.textContent, /<b onmouseover="window.pwned=3">BadAuthor<\/b>/);
+  assert.equal(dom.window.pwned, undefined);
+});
+
+test('shows clear zero-result and empty-index states without touching native results', async () => {
+  const dom = fixtureDom('search-results.html', 'https://kitty-kats.net/search/41320655/?q=does+not+exist');
+  const idb = makeIdb();
+  const dbName = uniqueDbName('kk_ui');
+  await seedDatabase(idb, dbName, [regressionThread()]);
+  const nativeHtml = dom.window.document.getElementById('native-board-results').outerHTML;
+
+  const zero = await api.runSearchPage({
+    doc: dom.window.document,
+    locationObj: dom.window.location,
+    idb,
+    dbName,
+    autoSync: false,
+    now: () => FIXED_NOW,
+  });
+  assert.equal(zero.status, 'done');
+  assert.equal(zero.total, 0);
+  const zeroBlock = dom.window.document.getElementById('kk-title-search-results');
+  assert.match(zeroBlock.textContent, /Local title matches \(0\)/);
+  assert.match(zeroBlock.textContent, /No local title matches for "does not exist"\./);
+  assert.match(zeroBlock.textContent, /board results below still cover older threads/);
+  assert.equal(dom.window.document.getElementById('native-board-results').outerHTML, nativeHtml);
+
+  const emptyIdb = makeIdb();
+  const emptyName = uniqueDbName('kk_ui_empty');
+  const emptyDom = fixtureDom('search-page.html', SEARCH_URL);
+  const empty = await api.runSearchPage({
+    doc: emptyDom.window.document,
+    locationObj: emptyDom.window.location,
+    idb: emptyIdb,
+    dbName: emptyName,
+    autoSync: false,
+    now: () => FIXED_NOW,
+  });
+  assert.equal(empty.status, 'done');
+  assert.equal(empty.total, 0);
+  const emptyBlock = emptyDom.window.document.getElementById('kk-title-search-results');
+  assert.match(emptyBlock.textContent, /The local index is empty\./);
+  assert.match(emptyBlock.textContent, /board results below are unchanged/);
+  assert.ok(emptyDom.window.document.querySelector('form.block'));
+});
+
+test('does not inject on pages without a usable search query', async () => {
+  const idb = makeIdb();
+  const cases = [
+    ['https://kitty-kats.net/search/', 'missing q'],
+    ['https://kitty-kats.net/search/?q=', 'empty q'],
+    ['https://kitty-kats.net/search/?q=with+and+mit', 'only stop words'],
+    ['https://kitty-kats.net/forums/picture-thumbs-posts-rar-files.15/', 'forum page'],
+    ['http://kitty-kats.net/search/?q=angel', 'insecure origin'],
+    ['https://example.org/search/?q=angel', 'foreign origin'],
+  ];
+  for (const [url, label] of cases) {
+    const dom = fixtureDom('search-page.html', url);
+    const result = await api.runSearchPage({
+      doc: dom.window.document,
+      locationObj: dom.window.location,
+      idb,
+      dbName: uniqueDbName('kk_ui_none'),
+      autoSync: false,
+      now: () => FIXED_NOW,
+    });
+    assert.equal(result.status, 'not-search', label);
+    assert.equal(dom.window.document.getElementById('kk-title-search-results'), null, label);
+    assert.equal(dom.window.document.getElementById('kk-title-search-style'), null, label);
+  }
+});
+
+test('re-running the search page integration replaces only its own block', async () => {
+  const idb = makeIdb();
+  const dbName = uniqueDbName('kk_ui');
+  await seedDatabase(idb, dbName, [regressionThread()]);
+  const dom = fixtureDom('search-page.html', SEARCH_URL);
+  const doc = dom.window.document;
+  const form = doc.querySelector('form.block');
+
+  for (let run = 0; run < 2; run += 1) {
+    const result = await api.runSearchPage({
+      doc,
+      locationObj: dom.window.location,
+      idb,
+      dbName,
+      autoSync: false,
+      now: () => FIXED_NOW,
+    });
+    assert.equal(result.total, 1);
+  }
+
+  assert.equal(doc.querySelectorAll('#kk-title-search-results').length, 1);
+  assert.equal(doc.querySelectorAll('#kk-title-search-style').length, 1);
+  assert.deepEqual([...doc.querySelector('.p-body-pageContent').children], [form, doc.getElementById('kk-title-search-results')]);
+});
+
+test('first search imports the shared index immediately and then refreshes New posts', async () => {
+  const idb = makeIdb();
+  const dbName = uniqueDbName('kk_ui_sync');
+  const dom = fixtureDom('search-page.html', SEARCH_URL);
+  const payload = makeSharedIndex([regressionThread()]);
+  const gzipBytes = new Uint8Array(gzipSync(Buffer.from(JSON.stringify(payload))));
+  const sharedUrl = 'https://index.example.org/kk-title-index.json.gz';
+  const requests = [];
+  const emptyPosts = '<!DOCTYPE html><html><head><title>New posts | Kitty Kats Forum</title></head><body><div class="p-body-pageContent"></div></body></html>';
+
+  const fetchImpl = async (url, options) => {
+    requests.push({ url, options });
+    if (url === sharedUrl) {
+      return binaryResponse(gzipBytes, { url: sharedUrl });
+    }
+    if (url === 'https://kitty-kats.net/whats-new/posts/') {
+      return htmlResponse(emptyPosts, { url: 'https://kitty-kats.net/whats-new/posts/823148/' });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  };
+
+  const result = await api.runSearchPage({
+    doc: dom.window.document,
+    locationObj: dom.window.location,
+    idb,
+    dbName,
+    fetchImpl,
+    storage: {
+      getItem: (key) => (key === api.SHARED_INDEX_URL_STORAGE_KEY ? sharedUrl : null),
+    },
+    DOMParserImpl: dom.window.DOMParser,
+    pageDelayMs: 0,
+    sleep: async () => {},
+    now: () => FIXED_NOW,
+  });
+
+  assert.equal(result.status, 'done');
+  assert.equal(result.total, 1);
+  assert.equal(result.threadCount, 1);
+  assert.equal(result.sync.shared.status, 'imported');
+  assert.equal(result.sync.newPosts.status, 'updated');
+  assert.deepEqual(requests.map((request) => request.url), [sharedUrl, 'https://kitty-kats.net/whats-new/posts/']);
+  assert.equal(requests[0].options.credentials, 'omit');
+  assert.equal(requests[1].options.credentials, 'same-origin');
+
+  const block = dom.window.document.getElementById('kk-title-search-results');
+  assert.ok(block.querySelector(`a[href="${REGRESSION_URL}"]`));
+  assert.match(block.textContent, /Local index: 1 threads within 180 days\. Shared index updated\. New posts checked\./);
+});
+
+test('unavailable shared index and New posts fall back to saved local results with a status note', async () => {
+  const idb = makeIdb();
+  const dbName = uniqueDbName('kk_ui_fallback');
+  await seedDatabase(idb, dbName, [regressionThread()]);
+  const dom = fixtureDom('search-page.html', SEARCH_URL);
+  const sharedUrl = 'https://index.example.org/kk-title-index.json.gz';
+  const requests = [];
+  const fetchImpl = async (url) => {
+    requests.push(url);
+    throw new TypeError('Failed to fetch');
+  };
+
+  const result = await api.runSearchPage({
+    doc: dom.window.document,
+    locationObj: dom.window.location,
+    idb,
+    dbName,
+    fetchImpl,
+    sharedIndexUrl: sharedUrl,
+    DOMParserImpl: dom.window.DOMParser,
+    pageDelayMs: 0,
+    sleep: async () => {},
+    now: () => FIXED_NOW,
+  });
+
+  assert.equal(result.status, 'done');
+  assert.equal(result.total, 1);
+  assert.equal(result.sync.shared.status, 'error');
+  assert.equal(result.sync.newPosts.status, 'error');
+  assert.equal(requests.length, 2);
+
+  const block = dom.window.document.getElementById('kk-title-search-results');
+  assert.ok(block.querySelector(`a[href="${REGRESSION_URL}"]`));
+  assert.match(block.textContent, /Shared index unavailable; showing saved local data\./);
+  assert.match(block.textContent, /New posts update failed; showing saved local data\./);
+  assert.ok(block.querySelectorAll(`a[href="${REGRESSION_URL}"]`).length === 1);
+  assert.ok(dom.window.document.querySelector('form.block'));
+  assert.equal(dom.window.document.getElementById('native-board-results'), null);
+});

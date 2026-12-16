@@ -2,73 +2,94 @@
 
 ## Purpose
 
-This repository contains a public userscript that restores title search for new threads on kitty-kats.net. The board's native search index is stale and cannot be rebuilt because the administrator is unreachable. The userscript supplements the existing search page with local results.
+This repository contains a public userscript that restores title search for recent threads on kitty-kats.net. The board's native search index is stale and cannot be rebuilt because the administrator is unreachable. The userscript supplements the existing search page with local results.
 
 ## Scope and hard constraints
 
 - Work only for `https://kitty-kats.net/`.
-- Do not add, depend on, or reference viper.to, vipergirls, gallery-dl, the homelab dashboard, or videocms.
-- Do not touch or depend on videocms data, buckets, tokens, or R2 configuration.
-- No admin, ACP, server-side, or database access is available. Do not claim to fix the server-side search index.
-- Respect Cloudflare and rate limits; never attempt to bypass challenges.
-- Read-only public pages only. Do not crawl Members Only or login-protected sections, and do not index post bodies/images.
-- Keep the project simple; avoid unnecessary dependencies and features.
+- Do not add, depend on, or reference unrelated third-party sites, tools, dashboards, storage buckets or data sources.
+- No admin, ACP, server-side or database access is available. Do not claim to fix the server-side search index.
+- Respect Cloudflare and rate limits; never attempt to bypass challenges. Back off and stop on a challenge.
+- Read-only public pages only. Do not crawl Members Only or login-protected sections, and do not index post bodies, avatars or images.
+- Keep the project simple; avoid unnecessary dependencies and features. The userscript itself has no runtime dependencies.
+- Keep all repository documentation, code comments and UI strings in English.
 
 ## Required behavior
 
-- Index window: 180 days by thread activity (currently from ~19 June 2026).
-- Coverage: all public content subforums; exclude Members Only/login-only areas.
-- Older threads: leave the native board results visible and usable; do not remove them.
-- UI: local results are injected directly into the normal `/search/` page, without a modal overlay.
-- Browsers: Chrome and Firefox via Tampermonkey/Violentmonkey.
-- Use standard web APIs and, if possible, `@grant none`. Do not use Chrome-only APIs.
-- Keep the code editable and testable on Windows 11 with opencode Desktop and Chrome DevTools.
+- Index window: 180 days by thread activity (`lastActivityAt`), relative to the current time.
+- Coverage: the 51 public forums from the public forum index via `PUBLIC_FORUMS`. "The Twilight Zone" (forum id 300, Members Only) and any forum not on the allowlist are excluded everywhere. Unknown/login-only forums are never indexed.
+- Thread metadata only: `id`, `slug`, `title`, `prefix`, `author`, `startedAt`, `lastActivityAt`, `forumId`, `forumLabel`. URLs are derived and validated.
+- Older threads: leave native board results visible and usable; do not remove, hide or reorder them.
+- UI: local results are injected directly into the normal search page as a native-looking `section.block`, below the search form and above native result blocks. No modal or overlay.
+- Browsers: Chrome and Firefox via Tampermonkey/Violentmonkey. Standard web APIs only; no Chrome-only APIs.
+- Userscript metadata must stay at version `1.0.0` until the next release, with `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes`, `@grant none` and `@downloadURL`/`@updateURL` pointing to the raw `main` userscript.
 - Regression case: search `stefani undercover angel` must find thread `2938029` with URL:
   `https://kitty-kats.net/threads/stefani-undercover-angel-2-79-pictures-hi-res-16-dec-2026.2938029/`
 
 ## Search semantics
 
-- Case-insensitive, accent-insensitive normalization; hyphens/punctuation normalized.
-- All query tokens must match (AND), with phrase/recency ranking similar to the original kksearch logic.
-- Stop words `and`, `und`, `with`, `mit` are ignored.
-- Remove all `viper` handling and viper-specific tokens.
-- Only index thread title and public metadata (id, slug, title, prefix, author, timestamps, forum id/label, url).
+- Case-insensitive, accent-insensitive normalization; hyphens and punctuation become separators; apostrophes are removed.
+- All non-stopword query tokens must match (AND).
+- Stop words `and`, `und`, `with`, `mit` are ignored in titles and queries.
+- Ranking: exact normalized title, full phrase, ordered non-phrase tokens, token proximity, matching first token, then recent thread activity. Ties fall back to `lastActivityAt` and thread id.
+- No site-specific legacy tracker tokens or filters. Only the rules in this document apply.
+- Only threads inside the 180-day window and allowlisted public forums are returned.
+
+## Data sources and sync
+
+- **Shared index:** optional static JSON or gzip over HTTPS with CORS. URL comes from `localStorage['kk_title_search.sharedIndexUrl']` or the `SHARED_INDEX_URL` constant, in that order; HTTPS is mandatory. Import on first run or after 6 hours, merge by id (newer local record wins), prune expired records. Failures keep local data and set a 15-minute retry backoff. See `docs/index-format.md`.
+- **New posts:** same-origin `/whats-new/posts/` on search page load when older than 15 minutes. At most 5 pages, 750 ms between pages, stops at the 180-day boundary, on an empty/challenge page or when no next link exists. Only allowlisted public forums inside the window are stored. Challenges and HTTP 403/429/503 set a 60-minute backoff; other failures set a 15-minute backoff.
+- Both sources run only on kitty-kats.net search pages with a non-empty usable `q` query, after local results have been rendered. There is no automatic full subforum crawl in the browser.
+- No tracking, telemetry or upload of local data. Shared index requests use `credentials: 'omit'`.
+
+## Architecture
+
+- `kitty-kats-title-search.user.js` is a single self-contained IIFE and the single source of truth. Do not add a bundler or runtime dependencies.
+- In Node (tests and tools) the IIFE exposes its API as `globalThis.__KK_TITLE_SEARCH__` and does not touch the DOM. In the browser it boots only on a matching search page.
+- IndexedDB database `kk_title_search`, version 1: store `threads` (keyPath `id`, index `lastActivityAt`) and store `meta` (keyPath `key`).
+- Avoid awaiting non-IndexedDB work between requests in an active IndexedDB transaction; read in one transaction, then write in a fresh transaction.
+- UI rendering uses DOM APIs and `textContent`, never `innerHTML` with index data.
 
 ## Shared index rules
 
 - Static JSON, preferably gzip-compressed, served over HTTPS with CORS.
-- Minimal fields; no secrets or personal data.
-- 180-day window across all public content subforums.
-- The userscript must work with a configurable index URL and fall back gracefully when it is unreachable.
-- Do not commit changing index snapshots to git; host them separately.
+- Minimal fields only; no secrets, tokens, post content or images.
+- 180-day window across allowed public forums only.
+- `tools/build-index.mjs` is the only builder. It performs no network access, rejects/ignores non-allowlisted forums, bounds the window, deduplicates by id, strips unknown fields and optionally writes gzip.
+- Do not commit changing index snapshots, generated exports, secrets or local helper files to git.
 
 ## Development workflow
 
-- Tests use Node.js ESM, `node --test`, jsdom and fake-indexeddb, matching the existing kksearch test style.
-- Run:
-  - `npm test`
-  - `node --check kitty-kats-title-search.user.js`
-- Add fixtures for kitty-kats pages only; do not add viper fixtures.
-- Live-test in Chrome and Firefox with DevTools (Console, Network, Application/IndexedDB, Sources).
-- Keep paths Windows-compatible; document any Windows-specific steps.
+- Tests: Node.js ESM, `node --test`, `jsdom` and `fake-indexeddb`. Keep tests Windows-compatible (`npm test` uses `node --test` without shell globs).
+- Commands:
 
-## Repository layout (planned)
+  ```powershell
+  npm install
+  npm test
+  node --check kitty-kats-title-search.user.js
+  ```
+
+- Add fixtures for kitty-kats.net pages only, with real XenForo 2 markup and no images or post bodies. Do not add fixtures for unrelated sites.
+- Update README, AGENTS and `docs/index-format.md` whenever behavior, configuration or format changes.
+
+## Repository layout
 
 - `kitty-kats-title-search.user.js` – userscript
-- `tests/` – unit/runtime tests and HTML fixtures
-- `tools/` – maintainer helpers for building/exporting the shared index
-- `docs/` – development notes and forum post draft
+- `tests/` – Node tests, helpers and HTML fixtures
+- `tools/build-index.mjs` – shared-index build/export CLI
+- `docs/index-format.md` – shared index schema and hosting notes
+- `package.json`, `package-lock.json` – npm scripts and dev dependencies
 - `README.md`, `AGENTS.md`, `LICENSE`
 
 ## Release checklist
 
-- [ ] Tests pass and `node --check` succeeds.
-- [ ] Regression test for the Stefani thread passes.
-- [ ] No viper/videocms/homelab references remain.
-- [ ] Version and `@downloadURL`/`@updateURL` updated.
+- [ ] `npm test` passes, including the Stefani regression test.
+- [ ] `node --check kitty-kats-title-search.user.js` succeeds.
+- [ ] No unrelated third-party references or legacy tracker tokens remain in code, tests, docs or config.
+- [ ] Version and `@downloadURL`/`@updateURL` match the release.
 - [ ] README and docs match behavior.
-- [ ] No secrets, tokens, or personal data in the repo.
-- [ ] Manual check in Chrome and Firefox.
+- [ ] No secrets, tokens, personal data or generated index files are tracked.
+- [ ] Manual check in Chrome and Firefox with Tampermonkey/Violentmonkey is done by a maintainer.
 
 ## Documentation language
 

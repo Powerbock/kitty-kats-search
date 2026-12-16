@@ -1,116 +1,201 @@
 # Kitty-Kats Title Search
 
-A small, dependency-free userscript that restores title search for new threads on [kitty-kats.net](https://kitty-kats.net/).
+A small, dependency-free userscript that restores title search for recent threads on [kitty-kats.net](https://kitty-kats.net/).
 
-> **Status:** early development. This repository currently contains the project documentation and scaffold. The userscript implementation will follow in this repository.
+The board's built-in search still finds older threads, but its server-side index stopped covering newly created threads. This project does not try to repair that index. Instead, the userscript keeps a local 180-day title index in the browser and adds matching recent threads directly to the normal forum search page.
 
-## The problem
+## Features
 
-The board's built-in search still finds older threads, but it stopped finding newly created threads around September 2026. The forum administrator is not reachable, so the server-side search index cannot be rebuilt.
+- Local IndexedDB title index (`kk_title_search`) with a 180-day activity window
+- Title normalization plus token, phrase and recency ranking
+- Native-looking local results block on search pages, without an overlay or modal
+- Native board results stay visible and are never removed, hidden or reordered
+- Optional shared static index over HTTPS with CORS, plain JSON or gzip
+- Incremental updates from the forum's "New posts" page
+- Works in Chrome and Firefox through Tampermonkey or Violentmonkey
+- No tracking, telemetry, analytics or upload of local data
 
-## The solution
-
-The userscript searches a local title index in the browser and adds the local matches directly to the normal forum search page (`/search/`).
-
-- No admin access and no server-side change required
-- No separate overlay: local results appear in a block above the board's native results
-- Older threads remain searchable through the native board search
-- Works in Chrome and Firefox with Tampermonkey or Violentmonkey
-
-### Scope
+## Scope
 
 - `kitty-kats.net` only
-- 180 days (covers the period since the problem started in September 2026; currently back to ~19 June 2026)
-- all public content subforums; Members Only/login-only areas are skipped
-- thread titles and public thread metadata only; no post content or images
-- no forum filter; no dashboard, gallery-dl, homelab or third-party integration
+- Public subforums only: 51 forums from the public forum index are allowlisted
+- Members Only areas (including "The Twilight Zone", forum id 300) and any forum not on the allowlist are never indexed
+- Thread titles and public thread metadata only (`id`, `slug`, `title`, `prefix`, `author`, timestamps, forum id/label); no post bodies, avatars or images
+- No unrelated third-party services, dashboards, storage buckets or integrations
 
 ### Example
 
-Searching for `stefani undercover angel` must find:
+Searching for `stefani undercover angel` finds thread `2938029`:
 
 https://kitty-kats.net/threads/stefani-undercover-angel-2-79-pictures-hi-res-16-dec-2026.2938029/
 
-Title in the index: `Stefani - Undercover Angel 2 - 79 pictures - hi-res (16 Dec, 2026)`.
+Indexed title: `Stefani - Undercover Angel 2 - 79 pictures - hi-res (16 Dec, 2026)` with prefix `MPL Studios`.
+
+## Installation
+
+1. Install [Tampermonkey](https://www.tampermonkey.net/) or [Violentmonkey](https://violentmonkey.github.io/) in Chrome or Firefox.
+2. Open the raw userscript URL and confirm installation:
+
+   https://raw.githubusercontent.com/Powerbock/kitty-kats-search/main/kitty-kats-title-search.user.js
+
+3. Open a normal search on kitty-kats.net, for example:
+
+   https://kitty-kats.net/search/?q=stefani+undercover+angel
+
+The userscript declares `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes` and `@grant none`. It uses standard browser APIs only (`fetch`, IndexedDB, `DOMParser`, `DecompressionStream`, `Intl`), so no userscript manager privileges are required.
 
 ## How it works
 
 ```text
-[Homeserver crawler] -- builds 180-day index of public subforums
+[Home server crawler] -- builds a 180-day public index
           |
           v
 [static shared index: HTTPS + CORS]  (optional; URL configurable)
           |
           v
-[userscript in Chrome/Firefox] -- imports into IndexedDB
+[userscript in Chrome/Firefox] -- imports and merges into IndexedDB
           |
           v
-[/search/?q=...] -- local results injected above native results
+[/search/?q=...] -- local results injected above native board results
 ```
 
-New threads can be picked up from the forum's "New posts" page so the local index stays fresh between shared-index updates.
+On a search page with a usable `q` parameter the userscript:
 
-## Planned features
+1. Searches the local IndexedDB index immediately and injects a native-looking `section.block` below the search form and above any native result blocks. Native results are left untouched.
+2. If a shared index URL is configured and the last successful import is older than 6 hours, fetches it with CORS, validates its format, forum allowlist and window, then merges it into IndexedDB. Newer local records are kept, and records older than 180 days are pruned.
+3. If "New posts" was not checked in the last 15 minutes, reads `/whats-new/posts/` with same-origin credentials, keeps only allowlisted public forums and threads inside the window, and merges them into IndexedDB. It follows at most 5 pages with a short delay between pages and stops at the 180-day boundary.
 
-- local IndexedDB index
-- title normalization and token/phrase search
-- inline results on `/search/` without a modal overlay
-- optional shared 180-day index
-- incremental update for new threads
-- no tracking, no telemetry
+If a request fails, is blocked by Cloudflare, or the shared index is unreachable, saved local results remain visible and the block shows a short status note. The script backs off instead of retrying in a loop. It never attempts to bypass Cloudflare challenges.
+
+On other kitty-kats.net pages the script does nothing.
+
+## Search behavior
+
+- Normalization: Unicode NFKD, accents removed, lowercase, apostrophes removed, other punctuation and hyphens converted to spaces
+- All non-stopword query tokens must match (AND)
+- Stop words ignored in both titles and queries: `and`, `und`, `with`, `mit`
+- Ranking: exact normalized title, full phrase match, tokens in query order, token proximity, first-token match, then recent thread activity
+- Results are restricted to threads whose last activity is inside the 180-day window and whose forum is allowlisted
+- Up to 100 local matches are shown per search page, with a note when more matches exist
+
+## Shared index (optional)
+
+The shared index is a static, read-only JSON file (optionally gzip-compressed) containing thread metadata for the last 180 days across all allowlisted public forums. It is served over HTTPS with CORS, for example with this response header:
+
+```http
+Access-Control-Allow-Origin: *
+```
+
+The userscript itself does not host or upload anything. Index snapshots are not committed to this repository.
+
+### Configuring the URL
+
+There are two ways to configure the URL:
+
+1. **Per browser (recommended for users):** store an HTTPS URL in `localStorage` for the kitty-kats.net origin:
+
+   ```js
+   localStorage.setItem(
+     'kk_title_search.sharedIndexUrl',
+     'https://index.example.org/kk-title-index.json.gz',
+   );
+   ```
+
+   Remove the override with `localStorage.removeItem('kk_title_search.sharedIndexUrl')`. Only HTTPS URLs are accepted. A plain `http://` URL is ignored.
+
+2. **Default in the userscript:** set `SHARED_INDEX_URL` near the top of `kitty-kats-title-search.user.js`. The default is empty, which disables the shared index. A `localStorage` override takes precedence. Because script updates replace the file, a maintainer-provided default is best set in the repository.
+
+Plain `.json` and gzip-compressed files are supported. Gzip is detected by its magic bytes, not by the file extension, so a host that serves `.json.gz` with `Content-Encoding: gzip` also works. Index payloads are bounded in size before reading and after decompression (10 MiB compressed, 50 MiB decoded).
+
+The exact format, field list, validation rules and an example are in [docs/index-format.md](docs/index-format.md).
+
+### Building an index snapshot
+
+Crawling the forum is intentionally kept outside this repository. A separate crawler can export the public thread metadata it collected, and this repository's tool filters and minimizes it:
+
+```powershell
+node tools/build-index.mjs `
+  --input exports/crawl.json `
+  --output exports/kk-title-index.json `
+  --gzip `
+  --now 2026-12-16T12:00:00Z
+```
+
+- `--input` accepts a raw JSON array or an object with a `threads` array.
+- Each input thread uses the canonical fields `id`, `slug`, `title`, optional `prefix` and `author`, `startedAt`, `lastActivityAt` (epoch milliseconds) and `forumId`.
+- Unknown forums, Members Only forums, malformed rows and threads outside the 180-day window are dropped.
+- Duplicate thread ids keep the record with the newest `lastActivityAt`.
+- Only the minimal public fields are written. Extra input fields such as post bodies, image URLs or tokens never reach the output.
+- `--gzip` additionally writes `<output>.gz` with maximum compression. The tool performs no network access and writes nothing to git-tracked paths by default (`exports/` is ignored).
+- `--now` makes builds reproducible for tests and release checks.
+
+Upload the generated file to your static host and configure the URL as described above. Do not commit generated index files.
 
 ## Privacy
 
-- No analytics or tracking.
+- No analytics, tracking or telemetry.
 - No user data is uploaded.
-- The script only reads public forum pages and, if configured, a public static index file.
-- Local data stays in the browser's IndexedDB.
+- The shared index request is a plain `GET` with credentials omitted (`credentials: 'omit'`, `mode: 'cors'`).
+- "New posts" requests use the existing browser session (`credentials: 'same-origin'`) because the page is on kitty-kats.net; only allowlisted public forum metadata is stored.
+- Local data stays in the browser's IndexedDB database `kk_title_search`.
+- The shared index URL override is stored only in the site's `localStorage`.
 
 ## Limitations
 
-- Only thread titles, not post bodies or replies.
-- Only public content sections.
-- Only the recent 180-day window is covered locally; older entries rely on the board search.
-- The board's server-side search index cannot be repaired without admin access.
+- Only thread titles and public metadata, not post bodies, replies, avatars or images.
+- Only public allowlisted forums; Members Only and login-protected sections are skipped.
+- Only threads active in the last 180 days are indexed locally; older threads rely on the native board search.
+- Without a configured shared index, the local index only contains what "New posts" has seen and whatever was already stored. There is no automatic full crawl of all subforums in the browser.
+- The board's server-side search index is not modified.
 - Cloudflare rate limits apply; the script backs off and never bypasses challenges.
 - Not affiliated with or endorsed by kitty-kats.net staff.
 
 ## Development
 
-The project is designed to be edited and tested on Windows 11 with opencode Desktop and Chrome DevTools. The userscript will use standard web APIs (`fetch`, IndexedDB, `DOMParser`, `Intl`) and is intended to run in both Chrome and Firefox.
+Requirements: Node.js 20 or newer (tested on Node.js 26) and npm on Windows 11 or any other OS.
 
-Once the userscript and `package.json` are added:
-
-```bash
+```powershell
 npm install
 npm test
 node --check kitty-kats-title-search.user.js
 ```
 
-### Repository layout (planned)
+`npm test` runs the test suite with Node's built-in test runner, `jsdom` and `fake-indexeddb`. `npm run check` runs the syntax check. There is no build step for the userscript: `kitty-kats-title-search.user.js` is the single source of truth. When imported from Node (tests and tools) it exposes its pure functions and factories on `globalThis.__KK_TITLE_SEARCH__` instead of booting the browser page integration.
+
+### Repository layout
 
 ```text
-kitty-kats-title-search.user.js   userscript
-tests/                            parser, search, IndexedDB and UI tests
-tools/                            maintainer helpers (shared-index build/export)
-docs/                             development notes and forum post draft
+kitty-kats-title-search.user.js   userscript (single file, no runtime dependencies)
+tests/                            Node tests, HTML fixtures and helpers
+tools/build-index.mjs             maintainer tool for minimal public index snapshots
+docs/index-format.md              shared index schema, validation and hosting notes
+package.json                      npm scripts and dev dependencies
 README.md
 AGENTS.md
 LICENSE
 ```
 
+### Test coverage
+
+- XenForo thread-list and "New posts" parsing using kitty-kats.net fixtures
+- Private forum exclusion and Cloudflare challenge detection
+- Normalization, AND search, stop words, phrase/recency ranking and the 180-day window
+- Mandatory regression: `stefani undercover angel` finds thread `2938029` with the exact canonical URL
+- IndexedDB schema, upserts, pruning, shared index validation, JSON/gzip decoding, TTL and fallback
+- Incremental "New posts" paging, throttling, backoff and cutoff handling
+- DOM injection below the search form and above native results, native results left intact, no overlay, XSS-safe rendering, empty/zero-result states
+- End-to-end search page flow with a gzipped shared index and unavailable-network fallback
+- Build tool filtering, field minimization, gzip output, determinism and CLI validation
+
 ### Live testing
 
-1. Install the userscript in Tampermonkey or Violentmonkey in Chrome/Firefox.
-2. Open kitty-kats.net and use the normal search.
-3. Inspect IndexedDB under DevTools -> Application -> IndexedDB -> `kk_title_search`.
-4. Use DevTools -> Network for page fetches and Sources for breakpoints.
+1. Install the userscript in Tampermonkey or Violentmonkey in Chrome and Firefox.
+2. Open a search on kitty-kats.net and inspect the local results block above or below the search form.
+3. Open DevTools -> Application -> IndexedDB -> `kk_title_search` to inspect `threads` and `meta`.
+4. Use DevTools -> Network to check `/whats-new/posts/`, the shared index URL and CORS behavior.
+5. Use DevTools -> Console to check for warnings prefixed with `[Kitty-Kats Title Search]`.
 
-## Shared index (optional)
-
-The shared index is a static, read-only JSON file (preferably gzip-compressed) containing thread metadata for the last 180 days across all public content subforums. It is served over HTTPS with CORS; the userscript checks for updates and imports it into IndexedDB.
-
-The index URL will be configurable. Hosting is intentionally not part of the userscript itself.
+Manual live testing in both browsers is still required before a release because automated tests run against fixtures and a simulated DOM.
 
 ## License
 
