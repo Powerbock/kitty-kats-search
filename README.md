@@ -12,6 +12,8 @@ The board's built-in search still finds older threads, but its server-side index
 - Native board results stay visible and are never removed, hidden or reordered
 - Optional shared static index over HTTPS with CORS, plain JSON or gzip
 - Incremental updates from the forum's "New posts" page
+- Bounded daily scan of the first page of every allowlisted public forum when no shared index is available
+- Works with the native search form too, including XenForo's no-results response that leaves the URL unchanged
 - Works in Chrome and Firefox through Tampermonkey or Violentmonkey
 - No tracking, telemetry, analytics or upload of local data
 
@@ -59,11 +61,14 @@ The userscript declares `@match https://kitty-kats.net/*`, `@run-at document-idl
 [/search/?q=...] -- local results injected above native board results
 ```
 
-On a search page with a usable `q` parameter the userscript:
+The script activates on search pages (`/search/`, `/search/<id>/` or `/search/search`) either when the URL already contains a usable `q` parameter or when the native search form is submitted. When the form is submitted, the local index is searched with the entered keywords even if XenForo answers with "No results found." while leaving the URL at `/search/`.
+
+On an active search the userscript:
 
 1. Searches the local IndexedDB index immediately and injects a native-looking `section.block` below the search form and above any native result blocks. Native results are left untouched.
 2. If a shared index URL is configured and the last successful import is older than 6 hours, fetches it with CORS, validates its format, forum allowlist and window, then merges it into IndexedDB. Newer local records are kept, and records older than 180 days are pruned.
 3. If "New posts" was not checked in the last 15 minutes, reads `/whats-new/posts/` with same-origin credentials, keeps only allowlisted public forums and threads inside the window, and merges them into IndexedDB. It follows at most 5 pages with a short delay between pages and stops at the 180-day boundary.
+4. If no shared index was imported (not configured, unreachable or invalid), scans the first page of each of the 51 allowlisted public forums via `/forums/<id>/`, at most once per 24 hours. Requests are sequential with a 300 ms pause; only threads inside the 180-day window are stored. The status line shows scan progress and the local results refresh as pages arrive. A Cloudflare challenge stops the scan and sets a 60-minute backoff; other failures use a 30-minute backoff. When the shared index is fresh, this scan is skipped.
 
 If a request fails, is blocked by Cloudflare, or the shared index is unreachable, saved local results remain visible and the block shows a short status note. The script backs off instead of retrying in a loop. It never attempts to bypass Cloudflare challenges.
 
@@ -136,7 +141,7 @@ Upload the generated file to your static host and configure the URL as described
 - No analytics, tracking or telemetry.
 - No user data is uploaded.
 - The shared index request is a plain `GET` with credentials omitted (`credentials: 'omit'`, `mode: 'cors'`).
-- "New posts" requests use the existing browser session (`credentials: 'same-origin'`) because the page is on kitty-kats.net; only allowlisted public forum metadata is stored.
+- "New posts" and public forum page requests use the existing browser session (`credentials: 'same-origin'`) because the pages are on kitty-kats.net; only allowlisted public forum metadata is stored.
 - Local data stays in the browser's IndexedDB database `kk_title_search`.
 - The shared index URL override is stored only in the site's `localStorage`.
 
@@ -145,7 +150,7 @@ Upload the generated file to your static host and configure the URL as described
 - Only thread titles and public metadata, not post bodies, replies, avatars or images.
 - Only public allowlisted forums; Members Only and login-protected sections are skipped.
 - Only threads active in the last 180 days are indexed locally; older threads rely on the native board search.
-- Without a configured shared index, the local index only contains what "New posts" has seen and whatever was already stored. There is no automatic full crawl of all subforums in the browser.
+- Without a configured shared index, the local index contains what "New posts" has seen, the first page of every allowlisted public forum (refreshed at most daily) and whatever was already stored. Deep 180-day coverage of busy forums still needs the shared index; there is no unlimited crawl of all subforum pages in the browser.
 - The board's server-side search index is not modified.
 - Cloudflare rate limits apply; the script backs off and never bypasses challenges.
 - Not affiliated with or endorsed by kitty-kats.net staff.
@@ -183,6 +188,8 @@ LICENSE
 - Mandatory regression: `stefani undercover angel` finds thread `2938029` with the exact canonical URL
 - IndexedDB schema, upserts, pruning, shared index validation, JSON/gzip decoding, TTL and fallback
 - Incremental "New posts" paging, throttling, backoff and cutoff handling
+- Public forum first-page scan: allowlist, window filtering, throttling, progress and challenge backoff
+- Native search form submission on `/search/` without a `q` URL, plus the `/search/search?keywords=...` fallback page
 - DOM injection below the search form and above native results, native results left intact, no overlay, XSS-safe rendering, empty/zero-result states
 - End-to-end search page flow with a gzipped shared index and unavailable-network fallback
 - Build tool filtering, field minimization, gzip output, determinism and CLI validation

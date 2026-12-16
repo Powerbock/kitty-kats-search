@@ -309,3 +309,189 @@ test('reports a parser failure without throwing and sets retry backoff', async (
     assert.ok(result.nextAllowedAt > FIXED_NOW);
   });
 });
+
+test('public forum scan visits allowlisted forums, keeps recent threads and is throttled', async () => {
+  await withDb(async (db) => {
+    const allowedForums = {
+      15: 'Picture (Thumbs) Posts & RAR-files',
+      54: 'Kitty-Kats *TOP*-Models (Pictures & Videos)',
+      118: 'Amateur Movies',
+    };
+    const requests = [];
+    const delays = [];
+    const progress = [];
+    const fetchImpl = async (url) => {
+      requests.push(url);
+      const forumId = Number(/\/forums\/(\d+)\/$/.exec(url)[1]);
+      const html = newPostsPage({
+        items: [
+          threadItem({
+            id: String(2950000 + forumId),
+            slug: `forum-${forumId}-recent`,
+            title: `Recent Thread ${forumId}`,
+            forumId: 0,
+            latest: FIXED_NOW - forumId * 1000,
+          }),
+          threadItem({
+            id: String(2960000 + forumId),
+            slug: `forum-${forumId}-old`,
+            title: `Old Thread ${forumId}`,
+            forumId: 0,
+            latest: FIXED_NOW - 181 * api.DAY_MS,
+          }),
+        ].join(''),
+      });
+      return htmlResponse(html, { url });
+    };
+
+    const result = await api.scanPublicForums(db, {
+      fetchImpl,
+      now: FIXED_NOW,
+      allowedForums,
+      DOMParserImpl,
+      pageDelayMs: 100,
+      sleep: async (ms) => { delays.push(ms); },
+      onProgress: async (value) => { progress.push(value); },
+    });
+    assert.equal(result.status, 'updated');
+    assert.equal(result.scanned, 3);
+    assert.equal(result.total, 3);
+    assert.equal(result.accepted, 3);
+    assert.equal(result.pruned, 0);
+    assert.equal(result.nextAllowedAt, FIXED_NOW + 24 * 60 * 60 * 1000);
+    assert.deepEqual(requests, [
+      'https://kitty-kats.net/forums/15/',
+      'https://kitty-kats.net/forums/54/',
+      'https://kitty-kats.net/forums/118/',
+    ]);
+    assert.deepEqual(delays, [100, 100]);
+    assert.deepEqual(progress, [{ scanned: 3, total: 3, accepted: 3 }]);
+
+    const records = await api.getAllThreads(db);
+    assert.deepEqual(records.map((thread) => thread.id).sort(), ['2950015', '2950054', '2950118']);
+    assert.equal(records.find((thread) => thread.id === '2950015').forumLabel, 'Picture (Thumbs) Posts & RAR-files');
+    assert.equal(records.find((thread) => thread.id === '2950054').forumId, 54);
+    assert.equal(records.some((thread) => thread.id.startsWith('2960')), false, 'expired threads are not stored');
+
+    const throttled = await api.scanPublicForums(db, {
+      fetchImpl,
+      now: FIXED_NOW + 60 * 1000,
+      allowedForums,
+      DOMParserImpl,
+      sleep: async () => {},
+    });
+    assert.equal(throttled.status, 'throttled');
+    assert.equal(requests.length, 3);
+
+    const forced = await api.scanPublicForums(db, {
+      fetchImpl,
+      now: FIXED_NOW + 60 * 1000,
+      allowedForums,
+      DOMParserImpl,
+      force: true,
+      pageDelayMs: 0,
+      sleep: async () => {},
+    });
+    assert.equal(forced.status, 'updated');
+    assert.equal(requests.length, 6);
+
+    const nextDay = FIXED_NOW + 24 * 60 * 60 * 1000 + 61 * 1000;
+    const refreshed = await api.scanPublicForums(db, {
+      fetchImpl,
+      now: nextDay,
+      allowedForums,
+      DOMParserImpl,
+      pageDelayMs: 0,
+      sleep: async () => {},
+    });
+    assert.equal(refreshed.status, 'updated');
+    assert.equal(refreshed.nextAllowedAt, nextDay + 24 * 60 * 60 * 1000);
+  });
+});
+
+test('public forum scan stops on a challenge, keeps earlier forums and backs off', async () => {
+  await withDb(async (db) => {
+    const allowedForums = {
+      15: 'Picture (Thumbs) Posts & RAR-files',
+      54: 'Kitty-Kats *TOP*-Models (Pictures & Videos)',
+      118: 'Amateur Movies',
+    };
+    const requests = [];
+    const fetchImpl = async (url) => {
+      requests.push(url);
+      if (requests.length === 1) {
+        const html = newPostsPage({
+          items: threadItem({
+            id: '2950015',
+            slug: 'forum-15-recent',
+            title: 'Recent Thread 15',
+            forumId: 0,
+            latest: FIXED_NOW - 1000,
+          }),
+        });
+        return htmlResponse(html, { url });
+      }
+      return htmlResponse(fixture('cloudflare-challenge.html'), { url });
+    };
+
+    const result = await api.scanPublicForums(db, {
+      fetchImpl,
+      now: FIXED_NOW,
+      allowedForums,
+      DOMParserImpl,
+      pageDelayMs: 0,
+      sleep: async () => {},
+    });
+    assert.equal(result.status, 'error');
+    assert.equal(result.error, 'challenge');
+    assert.equal(result.scanned, 1);
+    assert.equal(result.accepted, 1);
+    assert.equal(result.nextAllowedAt, FIXED_NOW + 60 * 60 * 1000);
+    assert.deepEqual(requests, [
+      'https://kitty-kats.net/forums/15/',
+      'https://kitty-kats.net/forums/54/',
+    ]);
+    assert.deepEqual((await api.getAllThreads(db)).map((thread) => thread.id), ['2950015']);
+    assert.equal((await api.getMeta(db, 'forumScan')).lastError, 'challenge');
+
+    const throttled = await api.scanPublicForums(db, {
+      fetchImpl,
+      now: FIXED_NOW + 30 * 60 * 1000,
+      allowedForums,
+      DOMParserImpl,
+      sleep: async () => {},
+    });
+    assert.equal(throttled.status, 'throttled');
+    assert.equal(requests.length, 2);
+  });
+});
+
+test('public forum scan treats HTTP 403 and network errors as short backoff failures', async () => {
+  await withDb(async (db) => {
+    const allowedForums = { 15: 'Picture (Thumbs) Posts & RAR-files' };
+    const blocked = await api.scanPublicForums(db, {
+      fetchImpl: async () => binaryResponse(new Uint8Array(), { status: 403 }),
+      now: FIXED_NOW,
+      allowedForums,
+      DOMParserImpl,
+      pageDelayMs: 0,
+      sleep: async () => {},
+    });
+    assert.equal(blocked.status, 'error');
+    assert.equal(blocked.error, 'challenge');
+    assert.equal(blocked.nextAllowedAt, FIXED_NOW + 60 * 60 * 1000);
+
+    await api.deleteMeta(db, 'forumScan');
+    const network = await api.scanPublicForums(db, {
+      fetchImpl: async () => { throw new TypeError('offline'); },
+      now: FIXED_NOW,
+      allowedForums,
+      DOMParserImpl,
+      pageDelayMs: 0,
+      sleep: async () => {},
+    });
+    assert.equal(network.status, 'error');
+    assert.equal(network.error, 'network');
+    assert.equal(network.nextAllowedAt, FIXED_NOW + 30 * 60 * 1000);
+  });
+});

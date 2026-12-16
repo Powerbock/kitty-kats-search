@@ -21,6 +21,7 @@ This repository contains a public userscript that restores title search for rece
 - Thread metadata only: `id`, `slug`, `title`, `prefix`, `author`, `startedAt`, `lastActivityAt`, `forumId`, `forumLabel`. URLs are derived and validated.
 - Older threads: leave native board results visible and usable; do not remove, hide or reorder them.
 - UI: local results are injected directly into the normal search page as a native-looking `section.block`, below the search form and above native result blocks. No modal or overlay.
+- Search form integration must work both for URL queries (`/search/?q=...`) and for native form submissions. XenForo can answer a form submission with a no-results message while leaving the URL at `/search/` without a `q` parameter; local results must still appear. The `/search/search?keywords=...` fallback URL is supported as well.
 - Browsers: Chrome and Firefox via Tampermonkey/Violentmonkey. Standard web APIs only; no Chrome-only APIs.
 - Userscript metadata must stay at version `1.0.0` until the next release, with `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes`, `@grant none` and `@downloadURL`/`@updateURL` pointing to the raw `main` userscript.
 - Regression case: search `stefani undercover angel` must find thread `2938029` with URL:
@@ -39,7 +40,8 @@ This repository contains a public userscript that restores title search for rece
 
 - **Shared index:** optional static JSON or gzip over HTTPS with CORS. URL comes from `localStorage['kk_title_search.sharedIndexUrl']` or the `SHARED_INDEX_URL` constant, in that order; HTTPS is mandatory. Import on first run or after 6 hours, merge by id (newer local record wins), prune expired records. Failures keep local data and set a 15-minute retry backoff. See `docs/index-format.md`.
 - **New posts:** same-origin `/whats-new/posts/` on search page load when older than 15 minutes. At most 5 pages, 750 ms between pages, stops at the 180-day boundary, on an empty/challenge page or when no next link exists. Only allowlisted public forums inside the window are stored. Challenges and HTTP 403/429/503 set a 60-minute backoff; other failures set a 15-minute backoff.
-- Both sources run only on kitty-kats.net search pages with a non-empty usable `q` query, after local results have been rendered. There is no automatic full subforum crawl in the browser.
+- **Public forum pages:** when no shared index was imported (disabled, unreachable or invalid), scan the first page of each of the 51 allowlisted forums via `/forums/<id>/`, at most once per 24 hours, sequential with a 300 ms pause. Store only threads inside the 180-day window; use the forum id from the allowlist as `defaultForum`. Report progress via `onProgress` and let the page re-render. A challenge sets a 60-minute backoff; other failures set a 30-minute backoff and stop the scan. Skip this scan whenever the shared index is `fresh` or `imported`. Do not turn it into an unlimited multi-page crawl in the browser.
+- All sources run only on kitty-kats.net search pages, after local results have been rendered. Page load handles a URL `q`; on `/search/` without a usable `q`, a capture-phase submit listener on `form[action*="/search/search"]` runs the same pipeline with the entered `keywords` value (deferred with `setTimeout(..., 0)`).
 - No tracking, telemetry or upload of local data. Shared index requests use `credentials: 'omit'`.
 
 ## Architecture

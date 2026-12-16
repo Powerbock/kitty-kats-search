@@ -38,6 +38,12 @@
   const NEW_POSTS_MAX_PAGES = 5;
   const NEW_POSTS_PAGE_DELAY_MS = 750;
 
+  const FORUM_SCAN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+  const FORUM_SCAN_RETRY_MS = 30 * 60 * 1000;
+  const FORUM_SCAN_BACKOFF_MS = 60 * 60 * 1000;
+  const FORUM_SCAN_PAGE_DELAY_MS = 300;
+  const FORUM_SCAN_PROGRESS_EVERY = 5;
+
   const INDEX_FORMAT = 'kk-title-index';
   const INDEX_FORMAT_VERSION = 1;
   const STOP_WORDS = new Set(['and', 'und', 'with', 'mit']);
@@ -50,6 +56,7 @@
   const META_SHARED_IMPORT = 'sharedImport';
   const META_SHARED_RETRY = 'sharedImportRetry';
   const META_NEW_POSTS = 'newPostsSync';
+  const META_FORUM_SCAN = 'forumScan';
 
   // Public subforums visible without login. The Members Only "The Twilight
   // Zone" forum (id 300) and any forum not listed here are never indexed.
@@ -967,7 +974,99 @@
     return { status: 'updated', pages, accepted, parsed: parsedCount, pruned, nextAllowedAt };
   }
 
-  function getSearchRequest(locationObj) {
+  async function scanPublicForums(db, {
+    fetchImpl = null,
+    now = Date.now(),
+    force = false,
+    pageDelayMs = FORUM_SCAN_PAGE_DELAY_MS,
+    sleep = defaultSleep,
+    retryMs = FORUM_SCAN_RETRY_MS,
+    backoffMs = FORUM_SCAN_BACKOFF_MS,
+    DOMParserImpl = typeof DOMParser === 'function' ? DOMParser : null,
+    allowedForums = PUBLIC_FORUMS,
+    windowDays = WINDOW_DAYS,
+    cutoff = windowCutoff(now, windowDays),
+    onProgress = null,
+  } = {}) {
+    const forumIds = Object.keys(allowedForums).map(Number);
+    const total = forumIds.length;
+    const previous = await getMeta(db, META_FORUM_SCAN, null);
+    if (!force && previous && Number.isFinite(previous.nextAllowedAt) && now < previous.nextAllowedAt) {
+      return { status: 'throttled', scanned: 0, total, accepted: 0, pruned: 0, nextAllowedAt: previous.nextAllowedAt };
+    }
+
+    let scanned = 0;
+    let accepted = 0;
+    let failure = null;
+    try {
+      if (typeof fetchImpl !== 'function') {
+        throw new PageFetchError('network', 'fetch is unavailable');
+      }
+      if (typeof DOMParserImpl !== 'function') {
+        throw new PageFetchError('parser', 'DOMParser is unavailable');
+      }
+      for (const forumId of forumIds) {
+        if (scanned > 0 && pageDelayMs > 0) {
+          await sleep(pageDelayMs);
+        }
+        let response;
+        try {
+          response = await fetchImpl(`${SITE_ORIGIN}/forums/${forumId}/`, {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+          });
+        } catch {
+          throw new PageFetchError('network', 'Forum page request failed');
+        }
+        if (!response || !response.ok) {
+          const status = response && response.status ? response.status : 0;
+          const blocked = status === 403 || status === 429 || status === 503;
+          throw new PageFetchError(blocked ? 'challenge' : `http-${status}`, `Forum page returned HTTP ${status}`);
+        }
+        const html = await response.text();
+        const doc = new DOMParserImpl().parseFromString(html, 'text/html');
+        if (detectChallenge(doc)) {
+          throw new PageFetchError('challenge', 'Cloudflare challenge detected');
+        }
+        scanned += 1;
+        const records = parseThreadList(doc, {
+          defaultForum: { id: forumId },
+          allowedForums,
+        }).filter((record) => record.lastActivityAt >= cutoff);
+        if (records.length) {
+          const summary = await upsertThreads(db, records, { allowedForums });
+          accepted += summary.inserted + summary.updated;
+        }
+        if (typeof onProgress === 'function' && (scanned % FORUM_SCAN_PROGRESS_EVERY === 0 || scanned === total)) {
+          try {
+            await onProgress({ scanned, total, accepted });
+          } catch {
+            // A rendering error must never abort the scan.
+          }
+        }
+      }
+    } catch (error) {
+      failure = error instanceof PageFetchError ? error.code : 'unexpected';
+    }
+
+    const pruned = await pruneExpiredThreads(db, cutoff);
+    if (failure) {
+      const nextAllowedAt = now + (failure === 'challenge' ? backoffMs : retryMs);
+      await setMeta(db, META_FORUM_SCAN, {
+        lastSuccessAt: (previous && previous.lastSuccessAt) || null,
+        nextAllowedAt,
+        lastError: failure,
+      });
+      return { status: 'error', error: failure, scanned, total, accepted, pruned, nextAllowedAt };
+    }
+
+    const nextAllowedAt = now + FORUM_SCAN_MAX_AGE_MS;
+    await setMeta(db, META_FORUM_SCAN, { lastSuccessAt: now, nextAllowedAt, lastError: null });
+    return { status: 'updated', scanned, total, accepted, pruned, nextAllowedAt };
+  }
+
+  function getSearchPageInfo(locationObj) {
     if (!locationObj || !locationObj.href) {
       return null;
     }
@@ -980,14 +1079,22 @@
     if (url.protocol !== 'https:' || url.hostname !== 'kitty-kats.net') {
       return null;
     }
-    if (!/^\/search(?:\/\d+)?\/?$/.test(url.pathname)) {
+    if (!/^\/search(?:\/(?:\d+|search))?\/?$/.test(url.pathname)) {
       return null;
     }
-    const query = collapseWhitespace(url.searchParams.get('q'));
-    if (!query || !tokenizeTitle(query).length) {
+    const fromQuery = collapseWhitespace(url.searchParams.get('q'));
+    const fromKeywords = url.pathname.replace(/\/+$/, '') === '/search/search'
+      ? collapseWhitespace(url.searchParams.get('keywords'))
+      : '';
+    return { query: fromQuery || fromKeywords, url: url.href };
+  }
+
+  function getSearchRequest(locationObj) {
+    const page = getSearchPageInfo(locationObj);
+    if (!page || !page.query || !tokenizeTitle(page.query).length) {
       return null;
     }
-    return { query, url: url.href };
+    return { query: page.query, url: page.url };
   }
 
   function formatDate(timestamp) {
@@ -1019,6 +1126,14 @@
       parts.push('New posts checked.');
     } else if (postsStatus === 'error') {
       parts.push('New posts update failed; showing saved local data.');
+    }
+    const scan = sync && sync.forumScan;
+    if (scan && scan.status === 'scanning') {
+      parts.push(`Scanning public forum pages (${scan.scanned || 0}/${scan.total || 0})...`);
+    } else if (scan && scan.status === 'updated') {
+      parts.push('Public forum pages checked.');
+    } else if (scan && scan.status === 'error') {
+      parts.push('Public forum scan stopped early; showing saved local data.');
     }
     return parts.join(' ');
   }
@@ -1178,6 +1293,41 @@
     return { inserted: true, total: matches.length, shown: Math.min(matches.length, limit) };
   }
 
+  function bindNativeSearchForm(doc, options = {}) {
+    if (!doc || typeof doc.addEventListener !== 'function') {
+      return () => {};
+    }
+    const listener = (event) => {
+      const form = event && event.target;
+      if (!form || typeof form.matches !== 'function' || !form.matches('form[action*="/search/search"]')) {
+        return;
+      }
+      const input = form.querySelector('input[name="keywords"]');
+      const query = collapseWhitespace(input && input.value);
+      if (!query || !tokenizeTitle(query).length) {
+        const existing = doc.getElementById(RESULTS_ID);
+        if (existing) {
+          existing.remove();
+        }
+        return;
+      }
+      const run = () => {
+        Promise.resolve(runSearchPage({
+          ...options,
+          doc,
+          queryOverride: query,
+        })).catch(() => {});
+      };
+      if (typeof setTimeout === 'function') {
+        setTimeout(run, 0);
+      } else {
+        Promise.resolve().then(run);
+      }
+    };
+    doc.addEventListener('submit', listener, true);
+    return () => doc.removeEventListener('submit', listener, true);
+  }
+
   async function runSearchPage({
     doc = document,
     locationObj = location,
@@ -1189,15 +1339,25 @@
     autoSync = true,
     forceShared = false,
     forceNewPosts = false,
+    forceForumScan = false,
     sharedIndexUrl = undefined,
     DOMParserImpl = typeof DOMParser === 'function' ? DOMParser : null,
     pageDelayMs = NEW_POSTS_PAGE_DELAY_MS,
+    forumPageDelayMs = FORUM_SCAN_PAGE_DELAY_MS,
     sleep = defaultSleep,
+    queryOverride = null,
   } = {}) {
-    const request = getSearchRequest(locationObj);
-    if (!request) {
+    const page = getSearchPageInfo(locationObj);
+    if (!page) {
       return { status: 'not-search' };
     }
+    const urlRequest = getSearchRequest(locationObj);
+    const overrideQuery = collapseWhitespace(queryOverride);
+    const query = overrideQuery || (urlRequest && urlRequest.query) || '';
+    if (!query || !tokenizeTitle(query).length) {
+      return { status: 'not-search' };
+    }
+    const request = { query, url: page.url };
     if (!idb) {
       return { status: 'error', error: 'indexeddb-unavailable' };
     }
@@ -1209,7 +1369,11 @@
     }
 
     try {
-      const sync = { shared: { status: 'skipped' }, newPosts: { status: 'skipped' } };
+      const sync = {
+        shared: { status: 'skipped' },
+        newPosts: { status: 'skipped' },
+        forumScan: { status: 'skipped' },
+      };
       const getThreads = () => getAllThreads(db);
       const render = (threads) => injectLocalResults({
         doc,
@@ -1251,6 +1415,34 @@
         }
         threads = await getThreads();
         ui = render(threads);
+
+        const sharedUsable = sync.shared.status === 'imported' || sync.shared.status === 'fresh';
+        if (sharedUsable) {
+          sync.forumScan = { status: 'skipped' };
+        } else {
+          const totalForums = Object.keys(PUBLIC_FORUMS).length;
+          sync.forumScan = { status: 'scanning', scanned: 0, total: totalForums };
+          ui = render(threads);
+          try {
+            sync.forumScan = await scanPublicForums(db, {
+              fetchImpl,
+              now: now(),
+              force: forceForumScan,
+              pageDelayMs: forumPageDelayMs,
+              sleep,
+              DOMParserImpl,
+              onProgress: async (progress) => {
+                sync.forumScan = { status: 'scanning', ...progress };
+                threads = await getThreads();
+                ui = render(threads);
+              },
+            });
+          } catch {
+            sync.forumScan = { status: 'error', error: 'unexpected' };
+          }
+          threads = await getThreads();
+          ui = render(threads);
+        }
       }
 
       return {
@@ -1305,7 +1497,10 @@
     resolveSharedIndexUrl,
     refreshSharedIndex,
     syncNewPosts,
+    scanPublicForums,
+    getSearchPageInfo,
     getSearchRequest,
+    bindNativeSearchForm,
     buildIndexStatus,
     findInsertionPoint,
     injectLocalResults,
@@ -1326,11 +1521,11 @@
   if (window.location.protocol !== 'https:' || window.location.hostname !== 'kitty-kats.net') {
     return;
   }
-  if (!getSearchRequest(window.location)) {
+  if (!getSearchPageInfo(window.location)) {
     return;
   }
 
-  runSearchPage({
+  const pageOptions = {
     doc: window.document,
     locationObj: window.location,
     idb: window.indexedDB,
@@ -1344,9 +1539,15 @@
     })(),
     now: () => Date.now(),
     DOMParserImpl: window.DOMParser,
-  }).catch((error) => {
-    if (typeof console !== 'undefined' && console.warn) {
-      console.warn('[Kitty-Kats Title Search]', error);
-    }
-  });
+  };
+
+  if (getSearchRequest(window.location)) {
+    runSearchPage(pageOptions).catch((error) => {
+      if (typeof console !== 'undefined' && console.warn) {
+        console.warn('[Kitty-Kats Title Search]', error);
+      }
+    });
+  } else {
+    bindNativeSearchForm(window.document, pageOptions);
+  }
 })();
