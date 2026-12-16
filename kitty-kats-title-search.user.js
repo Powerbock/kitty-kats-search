@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kitty-Kats Title Search
 // @namespace    https://github.com/Powerbock/kitty-kats-search
-// @version      1.0.1
+// @version      1.0.2
 // @description  Adds a local 180-day thread title index to kitty-kats.net search.
 // @author       Powerbock
 // @match        https://kitty-kats.net/*
@@ -53,6 +53,7 @@
   const RESULTS_ID = 'kk-title-search-results';
   const RESULTS_HEADING_ID = 'kk-title-search-heading';
   const STYLE_ID = 'kk-title-search-style';
+  const RESULTS_OBSERVERS = new WeakMap();
 
   const META_SHARED_IMPORT = 'sharedImport';
   const META_SHARED_RETRY = 'sharedImportRetry';
@@ -1386,6 +1387,7 @@
       if (!form || typeof form.matches !== 'function' || !form.matches('form[action*="/search/search"]')) {
         return;
       }
+      disconnectResultsObserver(doc);
       const input = form.querySelector('input[name="keywords"]');
       const query = collapseWhitespace(input && input.value);
       if (!query || !tokenizeTitle(query).length) {
@@ -1409,7 +1411,51 @@
       }
     };
     doc.addEventListener('submit', listener, true);
-    return () => doc.removeEventListener('submit', listener, true);
+    return () => {
+      doc.removeEventListener('submit', listener, true);
+      disconnectResultsObserver(doc);
+    };
+  }
+
+  function disconnectResultsObserver(doc) {
+    const observer = doc && RESULTS_OBSERVERS.get(doc);
+    if (observer) {
+      observer.disconnect();
+      RESULTS_OBSERVERS.delete(doc);
+    }
+  }
+
+  function watchLocalResults(doc, rerender) {
+    if (!doc || typeof rerender !== 'function') {
+      return;
+    }
+    disconnectResultsObserver(doc);
+    const MutationObserverImpl = (doc.defaultView && doc.defaultView.MutationObserver)
+      || (typeof MutationObserver === 'function' ? MutationObserver : null);
+    const target = doc.body || doc.documentElement;
+    if (!MutationObserverImpl || !target) {
+      return;
+    }
+    let scheduled = false;
+    const observer = new MutationObserverImpl(() => {
+      if (scheduled || doc.getElementById(RESULTS_ID)) {
+        return;
+      }
+      scheduled = true;
+      Promise.resolve().then(() => {
+        scheduled = false;
+        if (doc.getElementById(RESULTS_ID)) {
+          return;
+        }
+        try {
+          rerender();
+        } catch {
+          // A later DOM replacement or navigation must not break the page.
+        }
+      });
+    });
+    observer.observe(target, { childList: true, subtree: true });
+    RESULTS_OBSERVERS.set(doc, observer);
   }
 
   async function runSearchPage({
@@ -1467,8 +1513,10 @@
         status: buildIndexStatus(threads.length, sync),
       });
 
+      disconnectResultsObserver(doc);
       let threads = await getThreads();
       let ui = render(threads);
+      watchLocalResults(doc, () => render(threads));
 
       if (autoSync) {
         const sharedUrl = sharedIndexUrl !== undefined ? sharedIndexUrl : resolveSharedIndexUrl(storage);

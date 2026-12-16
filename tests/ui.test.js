@@ -292,6 +292,41 @@ test('native search form submission on /search/ injects local results even when 
   unbind();
 });
 
+test('re-injects local results after XenForo replaces the page content with a no-results response', async () => {
+  const idb = makeIdb();
+  const dbName = uniqueDbName('kk_ui_form_replace');
+  await seedDatabase(idb, dbName, [regressionThread()]);
+  const dom = fixtureDom('search-page.html', 'https://kitty-kats.net/search/');
+  const doc = dom.window.document;
+  const form = doc.querySelector('form.block');
+  const input = form.querySelector('input[name="keywords"]');
+  input.value = 'stefani undercover angel';
+
+  const unbind = api.bindNativeSearchForm(doc, {
+    locationObj: dom.window.location,
+    idb,
+    dbName,
+    autoSync: false,
+    now: () => FIXED_NOW,
+  });
+
+  form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await until(() => doc.getElementById('kk-title-search-results'));
+
+  const pageContent = doc.querySelector('.p-body-pageContent');
+  pageContent.innerHTML = '<div class="blockMessage" id="native-no-results">No results were found.</div>';
+
+  const block = await until(() => {
+    const current = doc.getElementById('kk-title-search-results');
+    return current && /Local title matches \(1\)/.test(current.textContent) ? current : null;
+  });
+  assert.ok(block.querySelector(`a[href="${REGRESSION_URL}"]`));
+  assert.ok(doc.getElementById('native-no-results'));
+  assert.equal(doc.getElementById('native-no-results').textContent, 'No results were found.');
+  assert.equal(doc.querySelectorAll('#kk-title-search-results').length, 1);
+  unbind();
+});
+
 test('supports the XenForo search fallback URL with a keywords parameter', async () => {
   const idb = makeIdb();
   const dbName = uniqueDbName('kk_ui_keywords');
