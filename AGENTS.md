@@ -23,7 +23,7 @@ This repository contains a public userscript that restores title search for rece
 - UI: local results are injected directly into the normal search page as a native-looking `section.block`, below the search form and above native result blocks. No modal or overlay.
 - Search form integration must work both for URL queries (`/search/?q=...`) and for native form submissions. XenForo can answer a form submission with a no-results message while leaving the URL at `/search/` without a `q` parameter; local results must still appear. The `/search/search?keywords=...` fallback URL is supported as well.
 - Browsers: Chrome and Firefox via Tampermonkey/Violentmonkey. Standard web APIs only; no Chrome-only APIs.
-- Userscript metadata must stay at the current release version (`1.0.3`), with `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes`, `@grant none` and `@downloadURL`/`@updateURL` pointing to the raw `main` userscript.
+- Userscript metadata must stay at the current release version (`1.0.4`), with `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes`, `@grant none` and `@downloadURL`/`@updateURL` pointing to the raw `main` userscript.
 - Regression case: search `stefani undercover angel` must find thread `2938029` with URL:
   `https://kitty-kats.net/threads/stefani-undercover-angel-2-79-pictures-hi-res-16-dec-2026.2938029/`
 

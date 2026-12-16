@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kitty-Kats Title Search
 // @namespace    https://github.com/Powerbock/kitty-kats-search
-// @version      1.0.3
+// @version      1.0.4
 // @description  Adds a local 180-day thread title index to kitty-kats.net search.
 // @author       Powerbock
 // @match        https://kitty-kats.net/*
@@ -54,6 +54,9 @@
   const RESULTS_HEADING_ID = 'kk-title-search-heading';
   const STYLE_ID = 'kk-title-search-style';
   const RESULTS_OBSERVERS = new WeakMap();
+
+  const LAST_QUERY_STORAGE_KEY = 'kk_title_search.lastQuery';
+  const LAST_QUERY_MAX_AGE_MS = 5 * 60 * 1000;
 
   const META_SHARED_IMPORT = 'sharedImport';
   const META_SHARED_RETRY = 'sharedImportRetry';
@@ -1378,6 +1381,60 @@
     return { inserted: true, total: matches.length, shown: Math.min(matches.length, limit) };
   }
 
+  function saveLastQuery(sessionStore, query, now = Date.now()) {
+    const value = collapseWhitespace(query);
+    if (!sessionStore || !value) {
+      return;
+    }
+    try {
+      sessionStore.setItem(LAST_QUERY_STORAGE_KEY, JSON.stringify({ query: value, at: now }));
+    } catch {
+      // Storage can be unavailable; the search still works on the current page.
+    }
+  }
+
+  function readLastQuery(sessionStore, now = Date.now(), maxAgeMs = LAST_QUERY_MAX_AGE_MS) {
+    if (!sessionStore) {
+      return '';
+    }
+    try {
+      const raw = sessionStore.getItem(LAST_QUERY_STORAGE_KEY);
+      if (!raw) {
+        return '';
+      }
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.query !== 'string' || !Number.isFinite(parsed.at)) {
+        return '';
+      }
+      if (now - parsed.at > maxAgeMs || now - parsed.at < 0) {
+        return '';
+      }
+      return collapseWhitespace(parsed.query);
+    } catch {
+      return '';
+    }
+  }
+
+  function clearLastQuery(sessionStore) {
+    if (!sessionStore) {
+      return;
+    }
+    try {
+      sessionStore.removeItem(LAST_QUERY_STORAGE_KEY);
+    } catch {
+      // Ignore unavailable storage.
+    }
+  }
+
+  function getPrefilledSearchQuery(doc) {
+    if (!doc || typeof doc.querySelector !== 'function') {
+      return '';
+    }
+    const input = doc.querySelector('.p-body-pageContent form input[name="keywords"]')
+      || doc.querySelector('form[action*="/search/search"] input[name="keywords"]');
+    return collapseWhitespace(input && input.value);
+  }
+
   function bindNativeSearchForm(doc, options = {}) {
     if (!doc || typeof doc.addEventListener !== 'function') {
       return () => {};
@@ -1391,12 +1448,15 @@
       const input = form.querySelector('input[name="keywords"]');
       const query = collapseWhitespace(input && input.value);
       if (!query || !tokenizeTitle(query).length) {
+        clearLastQuery(options.sessionStore);
         const existing = doc.getElementById(RESULTS_ID);
         if (existing) {
           existing.remove();
         }
         return;
       }
+      const now = typeof options.now === 'function' ? options.now() : Date.now();
+      saveLastQuery(options.sessionStore, query, now);
       const run = () => {
         Promise.resolve(runSearchPage({
           ...options,
@@ -1633,6 +1693,10 @@
     scanPublicForums,
     getSearchPageInfo,
     getSearchRequest,
+    saveLastQuery,
+    readLastQuery,
+    clearLastQuery,
+    getPrefilledSearchQuery,
     bindNativeSearchForm,
     buildIndexStatus,
     findInsertionPoint,
@@ -1654,10 +1718,6 @@
   if (window.location.protocol !== 'https:' || window.location.hostname !== 'kitty-kats.net') {
     return;
   }
-  if (!getSearchPageInfo(window.location)) {
-    return;
-  }
-
   const pageOptions = {
     doc: window.document,
     locationObj: window.location,
@@ -1670,17 +1730,38 @@
         return null;
       }
     })(),
+    sessionStore: (() => {
+      try {
+        return window.sessionStorage;
+      } catch {
+        return null;
+      }
+    })(),
     now: () => Date.now(),
     DOMParserImpl: window.DOMParser,
   };
 
-  if (getSearchRequest(window.location)) {
-    runSearchPage(pageOptions).catch((error) => {
+  bindNativeSearchForm(window.document, pageOptions);
+
+  if (!getSearchPageInfo(window.location)) {
+    return;
+  }
+
+  const urlRequest = getSearchRequest(window.location);
+  let initialQuery = urlRequest ? urlRequest.query : '';
+  if (initialQuery) {
+    clearLastQuery(pageOptions.sessionStore);
+  } else {
+    const prefilled = getPrefilledSearchQuery(window.document);
+    const stored = readLastQuery(pageOptions.sessionStore, pageOptions.now());
+    initialQuery = prefilled || stored || '';
+  }
+
+  if (initialQuery && tokenizeTitle(initialQuery).length) {
+    runSearchPage({ ...pageOptions, queryOverride: initialQuery }).catch((error) => {
       if (typeof console !== 'undefined' && console.warn) {
         console.warn('[Kitty-Kats Title Search]', error);
       }
     });
-  } else {
-    bindNativeSearchForm(window.document, pageOptions);
   }
 })();

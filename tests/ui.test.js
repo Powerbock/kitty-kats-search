@@ -327,6 +327,46 @@ test('re-injects local results after XenForo replaces the page content with a no
   unbind();
 });
 
+test('stores the submitted query in session storage and reads prefilled queries', async () => {
+  const idb = makeIdb();
+  const dbName = uniqueDbName('kk_ui_session');
+  await seedDatabase(idb, dbName, [regressionThread()]);
+  const dom = fixtureDom('search-page.html', 'https://kitty-kats.net/search/');
+  const doc = dom.window.document;
+  const form = doc.querySelector('form.block');
+  const data = new Map();
+  const sessionStore = {
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => { data.set(key, String(value)); },
+    removeItem: (key) => { data.delete(key); },
+  };
+
+  assert.equal(api.getPrefilledSearchQuery(doc), 'stefani undercover angel');
+  assert.equal(api.readLastQuery(sessionStore, FIXED_NOW), '');
+  api.saveLastQuery(sessionStore, 'stefani undercover angel', FIXED_NOW);
+  assert.equal(api.readLastQuery(sessionStore, FIXED_NOW + 1000), 'stefani undercover angel');
+  assert.equal(api.readLastQuery(sessionStore, FIXED_NOW + 6 * api.DAY_MS), '');
+  api.clearLastQuery(sessionStore);
+  assert.equal(api.readLastQuery(sessionStore, FIXED_NOW), '');
+
+  const unbind = api.bindNativeSearchForm(doc, {
+    locationObj: dom.window.location,
+    idb,
+    dbName,
+    autoSync: false,
+    now: () => FIXED_NOW,
+    sessionStore,
+  });
+  form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  const block = await until(() => {
+    const current = doc.getElementById('kk-title-search-results');
+    return current && /Local title matches \(1\)/.test(current.textContent) ? current : null;
+  });
+  assert.ok(block.querySelector(`a[href="${REGRESSION_URL}"]`));
+  assert.equal(api.readLastQuery(sessionStore, FIXED_NOW), 'stefani undercover angel');
+  unbind();
+});
+
 test('supports the XenForo search fallback URL with a keywords parameter', async () => {
   const idb = makeIdb();
   const dbName = uniqueDbName('kk_ui_keywords');
