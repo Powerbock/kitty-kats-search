@@ -31,6 +31,7 @@ Options:
   --input <file>        Previous crawl export to merge (default: --output if it exists)
   --delay-ms <ms>       Delay between page requests (default: ${DEFAULT_DELAY_MS})
   --max-pages <n>       Safety limit per forum (default: ${DEFAULT_MAX_PAGES})
+  --start-page <n>      First page number to fetch (default: 1; for resuming)
   --forum-ids <ids>     Comma-separated allowlisted forum ids (default: all 51)
   --socks5-file <file>  File with three lines: host:port, username, password
   --proxy <url>         SOCKS5 URL (or set KK_SOCKS5_PROXY / SOCKS5_PROXY)
@@ -53,6 +54,7 @@ export function parseArgs(argv) {
     output: path.join('exports', 'crawl.json'),
     delayMs: DEFAULT_DELAY_MS,
     maxPages: DEFAULT_MAX_PAGES,
+    startPage: 1,
     forumIds: null,
     socks5File: null,
     proxy: null,
@@ -65,7 +67,7 @@ export function parseArgs(argv) {
     if (arg === '--help' || arg === '-h') {
       options.help = true;
     } else if (arg === '--input' || arg === '--output' || arg === '--delay-ms' || arg === '--max-pages'
-      || arg === '--forum-ids' || arg === '--socks5-file' || arg === '--proxy' || arg === '--python' || arg === '--now') {
+      || arg === '--start-page' || arg === '--forum-ids' || arg === '--socks5-file' || arg === '--proxy' || arg === '--python' || arg === '--now') {
       const value = argv[index + 1];
       if (!value || value.startsWith('--')) {
         throw new CliError(`Missing value for ${arg}`);
@@ -87,6 +89,12 @@ export function parseArgs(argv) {
           throw new CliError(`Invalid --max-pages value: ${value}`);
         }
         options.maxPages = maxPages;
+      } else if (arg === '--start-page') {
+        const startPage = Number(value);
+        if (!Number.isInteger(startPage) || startPage < 1) {
+          throw new CliError(`Invalid --start-page value: ${value}`);
+        }
+        options.startPage = startPage;
       } else if (arg === '--forum-ids') {
         options.forumIds = value.split(',').map((item) => Number(item.trim())).filter((id) => Number.isInteger(id) && id > 0);
         if (!options.forumIds.length) {
@@ -236,6 +244,7 @@ export async function crawlHtmlBackfill({
   forumSlugs = PUBLIC_FORUM_SLUGS,
   forumIds = null,
   maxPages = DEFAULT_MAX_PAGES,
+  startPage = 1,
   previousThreads = [],
   parseDocument = defaultParseDocument,
   checkpointMs = DEFAULT_CHECKPOINT_MS,
@@ -286,7 +295,9 @@ export async function crawlHtmlBackfill({
       break;
     }
     const slug = forumSlugs[forumId];
-    let currentUrl = `${api.SITE_ORIGIN}/forums/${slug}.${forumId}/`;
+    let currentUrl = startPage > 1
+      ? `${api.SITE_ORIGIN}/forums/${slug}.${forumId}/page-${startPage}`
+      : `${api.SITE_ORIGIN}/forums/${slug}.${forumId}/`;
     const visited = new Set();
     let forumPages = 0;
     let forumFailed = false;
@@ -295,16 +306,27 @@ export async function crawlHtmlBackfill({
       visited.add(currentUrl);
       await waitBeforeRequest();
       let page;
-      try {
-        page = await fetchHtml(currentUrl);
-      } catch (error) {
-        const code = error instanceof CrawlError ? error.code : 'unexpected';
-        errors.push({ source: `forum-${forumId}`, url: currentUrl, code });
-        if (code === 'challenge') {
-          stopped = true;
-        } else {
-          forumFailed = true;
+      let pageAttempt = 0;
+      while (!page && pageAttempt < 2) {
+        pageAttempt += 1;
+        try {
+          page = await fetchHtml(currentUrl);
+        } catch (error) {
+          const code = error instanceof CrawlError ? error.code : 'unexpected';
+          if (code === 'network' && pageAttempt < 2) {
+            await sleep(delayMs || 500);
+            continue;
+          }
+          errors.push({ source: `forum-${forumId}`, url: currentUrl, code });
+          if (code === 'challenge') {
+            stopped = true;
+          } else {
+            forumFailed = true;
+          }
+          break;
         }
+      }
+      if (!page) {
         break;
       }
 
@@ -319,6 +341,11 @@ export async function crawlHtmlBackfill({
       if (api.detectChallenge(doc)) {
         errors.push({ source: `forum-${forumId}`, url: currentUrl, code: 'challenge' });
         stopped = true;
+        break;
+      }
+      if (!doc || typeof doc.querySelector !== 'function' || !doc.querySelector('.p-body-pageContent')) {
+        errors.push({ source: `forum-${forumId}`, url: currentUrl, code: 'invalid-page' });
+        forumFailed = true;
         break;
       }
 
@@ -353,6 +380,10 @@ export async function crawlHtmlBackfill({
       await writeCheckpoint(false);
 
       if (!records.length) {
+        if (forumPages > 1) {
+          errors.push({ source: `forum-${forumId}`, url: currentUrl, code: 'empty-page' });
+          forumFailed = true;
+        }
         break;
       }
       const newestOnPage = records.reduce((max, record) => Math.max(max, record.lastActivityAt), 0);
@@ -492,6 +523,7 @@ export async function runCli(argv, {
     now: options.now,
     delayMs: options.delayMs,
     maxPages: options.maxPages,
+    startPage: options.startPage,
     forumIds: options.forumIds,
     previousThreads,
     sleep,

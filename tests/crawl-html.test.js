@@ -93,6 +93,8 @@ test('crawlHtmlBackfill keeps previous records and stops on a Cloudflare block',
 
 test('crawl-html CLI parses options, writes an export and validates arguments', async () => {
   assert.throws(() => parseArgs(['--max-pages', '0']), /Invalid --max-pages/);
+  assert.throws(() => parseArgs(['--start-page', '0']), /Invalid --start-page/);
+  assert.equal(parseArgs(['--start-page', '92']).startPage, 92);
   assert.throws(() => parseArgs(['--forum-ids', 'nope']), /Invalid --forum-ids/);
   assert.throws(() => parseArgs(['--bogus']), /Unknown argument/);
 
