@@ -70,11 +70,11 @@ Unknown extra top-level fields are ignored and never stored.
 
 ## HTTP hosting
 
-The default snapshot is published to the orphan `gh-pages` branch of the public repository and served from:
+The default snapshot is published to the public Cloudflare Pages project `kitty-kats-title-index` and served from:
 
-`https://raw.githubusercontent.com/Powerbock/kitty-kats-search/gh-pages/kk-title-index.json.gz`
+`https://kitty-kats-title-index.pages.dev/kk-title-index.json.gz`
 
-`raw.githubusercontent.com` sends `Access-Control-Allow-Origin: *`. GitHub release assets do not send CORS headers and are not suitable. Any other static HTTPS host with CORS works. Required response header:
+Cloudflare Pages sends `Access-Control-Allow-Origin: *` via the project `_headers` file. GitHub release assets do not send CORS headers and are not suitable. Any other static HTTPS host with CORS works. Required response header:
 
 ```http
 Access-Control-Allow-Origin: *
@@ -84,7 +84,7 @@ Recommended:
 
 - Serve the `.json.gz` file with `Content-Type: application/gzip` (or serve JSON with `Content-Encoding: gzip` after precompressing).
 - Do not add authentication, cookies or query-string tokens; the userscript sends no credentials.
-- Keep snapshots off `main`. Generate them with `tools/crawl-index.mjs` and `tools/build-index.mjs`, then publish the gzip file as a single force-pushed commit on the orphan `gh-pages` branch (or upload to another HTTPS host).
+- Keep snapshots off `main`. Generate them with `tools/crawl-index.mjs` and `tools/build-index.mjs`, then publish the gzip file to the Cloudflare Pages project (or upload to another HTTPS host).
 
 ## Building a file
 

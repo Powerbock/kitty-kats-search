@@ -27,3 +27,6 @@ exports/
 *.har
 *.json.gz
 kk-index*.json
+
+# Cloudflare Pages upload staging
+deploy-pages/

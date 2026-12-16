@@ -51,7 +51,7 @@ The userscript declares `@match https://kitty-kats.net/*`, `@run-at document-idl
 [Home server crawler] -- RSS feeds + build-index.mjs -> 180-day public index
           |
           v
-[static shared index: HTTPS + CORS]  (GitHub raw gh-pages branch; URL configurable)
+[static shared index: HTTPS + CORS]  (Cloudflare Pages; URL configurable)
           |
           v
 [userscript in Chrome/Firefox] -- imports and merges into IndexedDB
@@ -92,9 +92,9 @@ Access-Control-Allow-Origin: *
 
 The userscript loads this default snapshot on the first search page:
 
-https://raw.githubusercontent.com/Powerbock/kitty-kats-search/gh-pages/kk-title-index.json.gz
+https://kitty-kats-title-index.pages.dev/kk-title-index.json.gz
 
-The snapshot lives only on the orphan `gh-pages` branch of this repository and is force-pushed as a single generated commit. It is never committed to `main`.
+The snapshot is published by direct upload to the public Cloudflare Pages project `kitty-kats-title-index` and is never committed to the repository.
 
 ### Configuring the URL
 
@@ -111,7 +111,7 @@ There are two ways to configure the URL:
 
    Remove the override with `localStorage.removeItem('kk_title_search.sharedIndexUrl')`. Only HTTPS URLs are accepted. A plain `http://` URL is ignored.
 
-2. **Default in the userscript:** `SHARED_INDEX_URL` near the top of `kitty-kats-title-search.user.js` points to the GitHub raw snapshot above. A `localStorage` override takes precedence.
+2. **Default in the userscript:** `SHARED_INDEX_URL` near the top of `kitty-kats-title-search.user.js` points to the Cloudflare Pages snapshot above. A `localStorage` override takes precedence.
 
 Plain `.json` and gzip-compressed files are supported. Gzip is detected by its magic bytes, not by the file extension, so a host that serves `.json.gz` with `Content-Encoding: gzip` also works. Index payloads are bounded in size before reading and after decompression (10 MiB compressed, 50 MiB decoded).
 
@@ -132,17 +132,14 @@ node tools/build-index.mjs `
 
 The crawler requests feeds sequentially with a 1 second delay by default (`--delay-ms`), backs off on errors and stops early after a Cloudflare block while keeping partial results. Some networks may receive Cloudflare blocks for individual forum feeds; the global feeds are fetched first so the export still contains recent threads across forums.
 
-To publish the generated `.json.gz` snapshot to GitHub, force-push it as a single orphan commit to the `gh-pages` branch. Never commit `exports/` or the snapshot to `main`:
+To publish the generated `.json.gz` snapshot to Cloudflare Pages, upload a directory containing the snapshot and a `_headers` file with `Access-Control-Allow-Origin: *`. Authenticate Wrangler with `npx wrangler login` or `CLOUDFLARE_API_TOKEN` plus `CLOUDFLARE_ACCOUNT_ID`, then create the project once and deploy:
 
 ```powershell
-git clone --no-checkout https://github.com/Powerbock/kitty-kats-search.git gh-pages-publish
-cd gh-pages-publish
-git checkout --orphan gh-pages
-Copy-Item ..\kitty-kats-search\exports\kk-title-index.json.gz .
-git add -f kk-title-index.json.gz
-git commit -m "Publish Kitty-Kats title index snapshot"
-git push --force origin gh-pages
+npx wrangler pages project create kitty-kats-title-index --production-branch main
+npx wrangler pages deploy deploy-pages --project-name kitty-kats-title-index --branch main
 ```
+
+Never commit `exports/`, `deploy-pages/` or the snapshot.
 
 `build-index.mjs` options:
 

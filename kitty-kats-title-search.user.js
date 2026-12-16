@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kitty-Kats Title Search
 // @namespace    https://github.com/Powerbock/kitty-kats-search
-// @version      1.0.2
+// @version      1.0.3
 // @description  Adds a local 180-day thread title index to kitty-kats.net search.
 // @author       Powerbock
 // @match        https://kitty-kats.net/*
@@ -24,8 +24,8 @@
   // Shared static index. Use an HTTPS URL that sends CORS headers.
   // A per-browser override can be stored in localStorage under
   // SHARED_INDEX_URL_STORAGE_KEY. The default file is published to the
-  // orphan "gh-pages" branch of the public repository.
-  const SHARED_INDEX_URL = 'https://raw.githubusercontent.com/Powerbock/kitty-kats-search/gh-pages/kk-title-index.json.gz';
+  // public Cloudflare Pages project kitty-kats-title-index.
+  const SHARED_INDEX_URL = 'https://kitty-kats-title-index.pages.dev/kk-title-index.json.gz';
   const SHARED_INDEX_URL_STORAGE_KEY = 'kk_title_search.sharedIndexUrl';
   const SHARED_INDEX_MAX_AGE_MS = 6 * 60 * 60 * 1000;
   const SHARED_INDEX_RETRY_MS = 15 * 60 * 1000;

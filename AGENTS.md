@@ -23,7 +23,7 @@ This repository contains a public userscript that restores title search for rece
 - UI: local results are injected directly into the normal search page as a native-looking `section.block`, below the search form and above native result blocks. No modal or overlay.
 - Search form integration must work both for URL queries (`/search/?q=...`) and for native form submissions. XenForo can answer a form submission with a no-results message while leaving the URL at `/search/` without a `q` parameter; local results must still appear. The `/search/search?keywords=...` fallback URL is supported as well.
 - Browsers: Chrome and Firefox via Tampermonkey/Violentmonkey. Standard web APIs only; no Chrome-only APIs.
-- Userscript metadata must stay at the current release version (`1.0.2`), with `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes`, `@grant none` and `@downloadURL`/`@updateURL` pointing to the raw `main` userscript.
+- Userscript metadata must stay at the current release version (`1.0.3`), with `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes`, `@grant none` and `@downloadURL`/`@updateURL` pointing to the raw `main` userscript.
 - Regression case: search `stefani undercover angel` must find thread `2938029` with URL:
   `https://kitty-kats.net/threads/stefani-undercover-angel-2-79-pictures-hi-res-16-dec-2026.2938029/`
 
@@ -38,7 +38,7 @@ This repository contains a public userscript that restores title search for rece
 
 ## Data sources and sync
 
-- **Shared index:** static JSON or gzip over HTTPS with CORS. The default `SHARED_INDEX_URL` points to `https://raw.githubusercontent.com/Powerbock/kitty-kats-search/gh-pages/kk-title-index.json.gz`. URL comes from `localStorage['kk_title_search.sharedIndexUrl']` or the `SHARED_INDEX_URL` constant, in that order; HTTPS is mandatory. Import on first run or after 6 hours, merge by id (newer local record wins), prune expired records. Failures keep local data and set a 15-minute retry backoff. See `docs/index-format.md`.
+- **Shared index:** static JSON or gzip over HTTPS with CORS. The default `SHARED_INDEX_URL` points to `https://kitty-kats-title-index.pages.dev/kk-title-index.json.gz` (Cloudflare Pages). URL comes from `localStorage['kk_title_search.sharedIndexUrl']` or the `SHARED_INDEX_URL` constant, in that order; HTTPS is mandatory. Import on first run or after 6 hours, merge by id (newer local record wins), prune expired records. Failures keep local data and set a 15-minute retry backoff. See `docs/index-format.md`.
 - **New posts:** same-origin `/whats-new/posts/` on search page load when older than 15 minutes. At most 5 pages, 750 ms between pages, stops at the 180-day boundary, on an empty/challenge page or when no next link exists. Only allowlisted public forums inside the window are stored. Challenges and HTTP 403/429/503 set a 60-minute backoff; other failures set a 15-minute backoff.
 - **Public forum pages:** when no shared index was imported (disabled, unreachable or invalid), scan the first page of each of the 51 allowlisted forums via `/forums/<id>/`, at most once per 24 hours, sequential with a 300 ms pause. Store only threads inside the 180-day window; use the forum id from the allowlist as `defaultForum`. Report progress via `onProgress` and let the page re-render. A challenge sets a 60-minute backoff; other failures set a 30-minute backoff and stop the scan. Skip this scan whenever the shared index is `fresh` or `imported`. Do not turn it into an unlimited multi-page crawl in the browser.
 - All sources run only on kitty-kats.net search pages, after local results have been rendered. Page load handles a URL `q`; on `/search/` without a usable `q`, a capture-phase submit listener on `form[action*="/search/search"]` runs the same pipeline with the entered `keywords` value (deferred with `setTimeout(..., 0)`).
@@ -59,7 +59,7 @@ This repository contains a public userscript that restores title search for rece
 - 180-day window across allowed public forums only.
 - `tools/crawl-index.mjs` is the maintainer RSS crawler. It reads global and per-forum public RSS feeds sequentially with a delay, ignores `<content:encoded>`, merges an existing `exports/crawl.json`, stops early on a Cloudflare block keeping partial results, and never crawls login-only sections.
 - `tools/build-index.mjs` is the only builder. It performs no network access, rejects/ignores non-allowlisted forums, bounds the window, deduplicates by id, strips unknown fields and optionally writes gzip.
-- Do not commit changing index snapshots, generated exports, secrets or local helper files to `main`. The generated snapshot is published only to the orphan `gh-pages` branch (single force-pushed commit) for the default raw GitHub URL.
+- Do not commit changing index snapshots, generated exports, secrets or local helper files to `main`. The generated snapshot is published only to the Cloudflare Pages project `kitty-kats-title-index` for the default Pages URL.
 
 ## Development workflow
 

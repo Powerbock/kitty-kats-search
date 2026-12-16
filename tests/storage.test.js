@@ -240,7 +240,7 @@ test('resolveSharedIndexUrl accepts only HTTPS and lets localStorage override th
     },
   };
 
-  assert.match(api.SHARED_INDEX_URL, /^https:\/\/raw\.githubusercontent\.com\/Powerbock\/kitty-kats-search\/gh-pages\//);
+  assert.equal(api.SHARED_INDEX_URL, 'https://kitty-kats-title-index.pages.dev/kk-title-index.json.gz');
   assert.equal(api.resolveSharedIndexUrl(null), api.SHARED_INDEX_URL);
   assert.equal(api.resolveSharedIndexUrl(storageWith('')), api.SHARED_INDEX_URL);
   assert.equal(
