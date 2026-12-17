@@ -367,6 +367,65 @@ test('stores the submitted query in session storage and reads prefilled queries'
   unbind();
 });
 
+test('sort toggle switches between Newest and Relevance and persists the choice', async () => {
+  const idb = makeIdb();
+  const dbName = uniqueDbName('kk_ui_sort');
+  await seedDatabase(idb, dbName, [
+    makeThread({
+      id: '2940050',
+      slug: 'clover-old-starter',
+      title: 'Clover - Older Starter Match',
+      lastActivityAt: FIXED_NOW - 20 * api.DAY_MS,
+    }),
+    makeThread({
+      id: '2940051',
+      slug: 'katya-clover-new',
+      title: 'Katya Clover - Newer Match',
+      lastActivityAt: FIXED_NOW - api.DAY_MS,
+    }),
+  ]);
+  const dom = fixtureDom('search-page.html', 'https://kitty-kats.net/search/?q=clover');
+  const doc = dom.window.document;
+  const values = new Map();
+  const storage = {
+    getItem: (key) => (values.has(key) ? values.get(key) : null),
+    setItem: (key, value) => { values.set(key, String(value)); },
+    removeItem: (key) => { values.delete(key); },
+  };
+  const options = {
+    doc,
+    locationObj: dom.window.location,
+    idb,
+    dbName,
+    storage,
+    autoSync: false,
+    now: () => FIXED_NOW,
+  };
+  await api.runSearchPage(options);
+  const titles = () => [...doc.querySelectorAll('.kk-title-search__item a')].map((link) => link.textContent);
+  assert.deepEqual(titles(), ['Katya Clover - Newer Match', 'Clover - Older Starter Match']);
+  assert.equal(doc.querySelector('[data-sort-mode="newest"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(doc.querySelector('[data-sort-mode="relevance"]').getAttribute('aria-pressed'), 'false');
+
+  doc.querySelector('[data-sort-mode="relevance"]').click();
+  assert.deepEqual(titles(), ['Clover - Older Starter Match', 'Katya Clover - Newer Match']);
+  assert.equal(doc.querySelector('[data-sort-mode="relevance"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(doc.querySelector('[data-sort-mode="newest"]').getAttribute('aria-pressed'), 'false');
+  assert.equal(api.readSortMode(storage), 'relevance');
+
+  await api.runSearchPage(options);
+  assert.deepEqual(titles(), ['Clover - Older Starter Match', 'Katya Clover - Newer Match']);
+  doc.querySelector('[data-sort-mode="newest"]').click();
+  assert.deepEqual(titles(), ['Katya Clover - Newer Match', 'Clover - Older Starter Match']);
+  assert.equal(api.readSortMode(storage), 'newest');
+
+  const invalidStorage = { getItem: () => 'bogus' };
+  assert.equal(api.readSortMode(invalidStorage), 'newest');
+  assert.equal(api.readSortMode(null), 'newest');
+  api.saveSortMode(storage, 'relevance');
+  assert.equal(api.readSortMode(storage), 'relevance');
+});
+
 test('supports the XenForo search fallback URL with a keywords parameter', async () => {
   const idb = makeIdb();
   const dbName = uniqueDbName('kk_ui_keywords');

@@ -8,6 +8,7 @@ The board's built-in search still finds older threads, but its server-side index
 
 - Local IndexedDB title index (`kk_title_search`) with a 180-day activity window
 - Title normalization plus token, phrase and recency ranking
+- Manual sort toggle in the results header: `Newest` (default) or `Relevance` (strict title/phrase/proximity hierarchy); the choice is saved per browser
 - Native-looking local results block on search pages, without an overlay or modal
 - Native board results stay visible and are never removed, hidden or reordered
 - Shared static index over HTTPS with CORS, plain JSON or gzip, hosted on GitHub and configured by default
@@ -80,7 +81,9 @@ On other kitty-kats.net pages the script does nothing.
 - Normalization: Unicode NFKD, accents removed, lowercase, apostrophes removed, other punctuation and hyphens converted to spaces
 - All non-stopword query tokens must match (AND)
 - Stop words ignored in both titles and queries: `and`, `und`, `with`, `mit`
-- Ranking: exact normalized title, full phrase match, tokens in query order, token proximity, first-token match, then recent thread activity
+- Default sort order: `Newest` (`lastActivityAt` descending, relevance as tie-breaker)
+- `Relevance` mode: strict hierarchy of exact normalized title, full phrase match, tokens in query order, token proximity, first-token match, then recent thread activity
+- Sort toggle in the results header, persisted in `localStorage['kk_title_search.sortMode']`
 - Results are restricted to threads whose last activity is inside the 180-day window and whose forum is allowlisted
 - Up to 100 local matches are shown per search page, with a note when more matches exist
 
@@ -229,6 +232,7 @@ LICENSE
 - IndexedDB schema, upserts, pruning, shared index validation, JSON/gzip decoding, TTL and fallback
 - Incremental "New posts" paging, throttling, backoff and cutoff handling
 - Public forum first-page scan: allowlist, window filtering, throttling, progress and challenge backoff
+- Sort toggle (`Newest` default / `Relevance`), persistent storage and strict relevance ranking
 - Native search form submission on `/search/` without a `q` URL, plus the `/search/search?keywords=...` fallback page
 - DOM injection below the search form and above native results, native results left intact, no overlay, XSS-safe rendering, empty/zero-result states
 - End-to-end search page flow with a gzipped shared index and unavailable-network fallback

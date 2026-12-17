@@ -20,10 +20,10 @@ This repository contains a public userscript that restores title search for rece
 - Coverage: the 51 public forums from the public forum index via `PUBLIC_FORUMS`. "The Twilight Zone" (forum id 300, Members Only) and any forum not on the allowlist are excluded everywhere. Unknown/login-only forums are never indexed.
 - Thread metadata only: `id`, `slug`, `title`, `prefix`, `author`, `startedAt`, `lastActivityAt`, `forumId`, `forumLabel`. URLs are derived and validated.
 - Older threads: leave native board results visible and usable; do not remove, hide or reorder them.
-- UI: local results are injected directly into the normal search page as a native-looking `section.block`, below the search form and above native result blocks. No modal or overlay.
+- UI: local results are injected directly into the normal search page as a native-looking `section.block`, below the search form and above native result blocks. No modal or overlay. The block header contains a manual sort toggle (`Newest` default, `Relevance` alternative) with `aria-pressed`; the choice is stored in `localStorage['kk_title_search.sortMode']` and survives AJAX DOM replacement and reloads. Invalid/unavailable storage falls back to `Newest`.
 - Search form integration must work both for URL queries (`/search/?q=...`) and for native form submissions. XenForo can answer a form submission with a no-results message while leaving the URL at `/search/` without a `q` parameter; local results must still appear. The `/search/search?keywords=...` fallback URL is supported as well.
 - Browsers: Chrome and Firefox via Tampermonkey/Violentmonkey. Standard web APIs only; no Chrome-only APIs.
-- Userscript metadata must stay at the current release version (`1.0.4`), with `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes`, `@grant none` and `@downloadURL`/`@updateURL` pointing to the raw `main` userscript.
+- Userscript metadata must stay at the current release version (`1.0.5`), with `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes`, `@grant none` and `@downloadURL`/`@updateURL` pointing to the raw `main` userscript.
 - Regression case: search `stefani undercover angel` must find thread `2938029` with URL:
   `https://kitty-kats.net/threads/stefani-undercover-angel-2-79-pictures-hi-res-16-dec-2026.2938029/`
 
@@ -32,7 +32,8 @@ This repository contains a public userscript that restores title search for rece
 - Case-insensitive, accent-insensitive normalization; hyphens and punctuation become separators; apostrophes are removed.
 - All non-stopword query tokens must match (AND).
 - Stop words `and`, `und`, `with`, `mit` are ignored in titles and queries.
-- Ranking: exact normalized title, full phrase, ordered non-phrase tokens, token proximity, matching first token, then recent thread activity. Ties fall back to `lastActivityAt` and thread id.
+- Default sort mode is `Newest`: matching threads ordered by `lastActivityAt` descending, then relevance comparison as tie-breaker, then thread id.
+- `Relevance` mode compares strictly in this hierarchy: exact normalized title, full phrase, ordered non-phrase tokens, token proximity, matching first token, then `lastActivityAt` descending and thread id. Criteria are compared hierarchically, not as additive scores.
 - No site-specific legacy tracker tokens or filters. Only the rules in this document apply.
 - Only threads inside the 180-day window and allowlisted public forums are returned.
 

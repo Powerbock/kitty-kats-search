@@ -89,7 +89,7 @@ test('exact title and full phrase matches outrank newer scattered matches', () =
     }),
   ];
 
-  const results = api.searchThreads(threads, 'stefani undercover angel', { now: FIXED_NOW });
+  const results = api.searchThreads(threads, 'stefani undercover angel', { now: FIXED_NOW, sortMode: 'relevance' });
   assert.deepEqual(results.map((result) => result.thread.id), ['2940001', '2940002', '2940003']);
   assert.ok(results[0].score > results[1].score);
   assert.ok(results[1].score > results[2].score);
@@ -113,6 +113,48 @@ test('newer activity breaks ties between otherwise equal matches', () => {
 
   const results = api.searchThreads(threads, 'angel set', { now: FIXED_NOW });
   assert.deepEqual(results.map((result) => result.thread.id), ['2940011', '2940010']);
+});
+
+test('newest is the default and sorts by last activity even when older titles start with the query', () => {
+  const threads = [
+    makeThread({
+      id: '2940030',
+      slug: 'clover-starter',
+      title: 'Clover - Older Starter Match',
+      lastActivityAt: FIXED_NOW - 20 * api.DAY_MS,
+    }),
+    makeThread({
+      id: '2940031',
+      slug: 'katya-clover',
+      title: 'Katya Clover - Newer Match',
+      lastActivityAt: FIXED_NOW - api.DAY_MS,
+    }),
+  ];
+  const defaultResults = api.searchThreads(threads, 'clover', { now: FIXED_NOW });
+  assert.deepEqual(defaultResults.map((result) => result.thread.id), ['2940031', '2940030']);
+  const newestResults = api.searchThreads(threads, 'clover', { now: FIXED_NOW, sortMode: 'newest' });
+  assert.deepEqual(newestResults.map((result) => result.thread.id), ['2940031', '2940030']);
+  const relevanceResults = api.searchThreads(threads, 'clover', { now: FIXED_NOW, sortMode: 'relevance' });
+  assert.deepEqual(relevanceResults.map((result) => result.thread.id), ['2940030', '2940031']);
+});
+
+test('relevance compares proximity before recency and first token before recency', () => {
+  const threads = [
+    makeThread({
+      id: '2940040',
+      slug: 'far-new',
+      title: 'alpha x x x x beta gamma',
+      lastActivityAt: FIXED_NOW - api.DAY_MS,
+    }),
+    makeThread({
+      id: '2940041',
+      slug: 'near-old',
+      title: 'alpha x beta gamma x',
+      lastActivityAt: FIXED_NOW - 100 * api.DAY_MS,
+    }),
+  ];
+  const results = api.searchThreads(threads, 'alpha beta gamma', { now: FIXED_NOW, sortMode: 'relevance' });
+  assert.deepEqual(results.map((result) => result.thread.id), ['2940041', '2940040']);
 });
 
 test('excludes threads outside the 180-day activity window and non-public forums', () => {

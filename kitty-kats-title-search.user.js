@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kitty-Kats Title Search
 // @namespace    https://github.com/Powerbock/kitty-kats-search
-// @version      1.0.4
+// @version      1.0.5
 // @description  Adds a local 180-day thread title index to kitty-kats.net search.
 // @author       Powerbock
 // @match        https://kitty-kats.net/*
@@ -27,6 +27,9 @@
   // public Cloudflare Pages project kitty-kats-title-index.
   const SHARED_INDEX_URL = 'https://kitty-kats-title-index.pages.dev/kk-title-index.json.gz';
   const SHARED_INDEX_URL_STORAGE_KEY = 'kk_title_search.sharedIndexUrl';
+  const SORT_MODE_STORAGE_KEY = 'kk_title_search.sortMode';
+  const DEFAULT_SORT_MODE = 'newest';
+  const SORT_MODES = Object.freeze({ NEWEST: 'newest', RELEVANCE: 'relevance' });
   const SHARED_INDEX_MAX_AGE_MS = 6 * 60 * 60 * 1000;
   const SHARED_INDEX_RETRY_MS = 15 * 60 * 1000;
   const SHARED_INDEX_MAX_BYTES = 10 * 1024 * 1024;
@@ -121,6 +124,9 @@
 
   const RESULTS_STYLE = [
     '.kk-title-search .kk-title-search__count { font-weight: normal; opacity: .75; }',
+    '.kk-title-search .kk-title-search__sort { float: right; display: inline-flex; align-items: center; gap: 4px; font-size: .78em; font-weight: normal; opacity: .9; }',
+    '.kk-title-search .kk-title-search__sort-button { background: transparent; border: 1px solid rgba(128,128,128,.35); color: inherit; border-radius: 3px; padding: 1px 7px; font: inherit; cursor: pointer; opacity: .7; }',
+    '.kk-title-search .kk-title-search__sort-button.is-active { opacity: 1; border-color: currentColor; font-weight: 600; }',
     '.kk-title-search .kk-title-search__status { padding: 9px 15px; border-bottom: 1px solid rgba(128,128,128,.25); font-size: .9em; opacity: .8; }',
     '.kk-title-search .kk-title-search__list { list-style: none; margin: 0; padding: 0; }',
     '.kk-title-search .kk-title-search__item { padding: 10px 15px; border-bottom: 1px solid rgba(128,128,128,.2); }',
@@ -340,7 +346,7 @@
     return Number.isFinite(best) ? best : null;
   }
 
-  function scoreThread(thread, queryTokens) {
+  function analyzeThreadMatch(thread, queryTokens) {
     if (!thread || !queryTokens.length) {
       return null;
     }
@@ -354,32 +360,67 @@
       return null;
     }
 
-    let score = 0;
-    if (titleTokens.length === queryTokens.length && containsPhrase(titleTokens, queryTokens)) {
-      score += 1000;
-    }
-    if (containsPhrase(titleTokens, queryTokens)) {
-      score += 400;
-    } else if (containsOrderedTokens(titleTokens, queryTokens)) {
-      score += 120;
-    }
+    const phrase = containsPhrase(titleTokens, queryTokens);
+    const exactTitle = phrase && titleTokens.length === queryTokens.length;
+    const ordered = !phrase && containsOrderedTokens(titleTokens, queryTokens);
     const span = minimumTokenSpan(titleTokens, required);
-    if (span !== null) {
-      score += Math.max(0, 60 - (span - required.length) * 10);
-    }
-    if (titleTokens[0] === queryTokens[0]) {
-      score += 30;
-    }
-    return score;
+    const firstToken = titleTokens[0] === queryTokens[0];
+    const normalizedSpan = span === null ? Number.MAX_SAFE_INTEGER : span;
+    const score = (exactTitle ? 100000000 : 0)
+      + (phrase ? 1000000 : 0)
+      + (ordered ? 10000 : 0)
+      + Math.max(0, 1000 - normalizedSpan) * 10
+      + (firstToken ? 1 : 0);
+    return {
+      exactTitle,
+      phrase,
+      ordered,
+      span: normalizedSpan,
+      firstToken,
+      score,
+    };
   }
 
-  function searchThreads(threads, query, { now = Date.now(), windowDays = WINDOW_DAYS, allowedForums = PUBLIC_FORUMS } = {}) {
+  function compareImportance(left, right) {
+    if (left.match.exactTitle !== right.match.exactTitle) {
+      return left.match.exactTitle ? -1 : 1;
+    }
+    if (left.match.phrase !== right.match.phrase) {
+      return left.match.phrase ? -1 : 1;
+    }
+    if (left.match.ordered !== right.match.ordered) {
+      return left.match.ordered ? -1 : 1;
+    }
+    if (left.match.span !== right.match.span) {
+      return left.match.span - right.match.span;
+    }
+    if (left.match.firstToken !== right.match.firstToken) {
+      return left.match.firstToken ? -1 : 1;
+    }
+    if (right.thread.lastActivityAt !== left.thread.lastActivityAt) {
+      return right.thread.lastActivityAt - left.thread.lastActivityAt;
+    }
+    return String(right.thread.id).localeCompare(String(left.thread.id));
+  }
+
+  function normalizeSortMode(value) {
+    return value === SORT_MODES.RELEVANCE || value === SORT_MODES.NEWEST
+      ? value
+      : DEFAULT_SORT_MODE;
+  }
+
+  function searchThreads(threads, query, {
+    now = Date.now(),
+    windowDays = WINDOW_DAYS,
+    allowedForums = PUBLIC_FORUMS,
+    sortMode = DEFAULT_SORT_MODE,
+  } = {}) {
     const queryTokens = tokenizeTitle(query);
     if (!queryTokens.length || !Array.isArray(threads)) {
       return [];
     }
     const cutoff = windowCutoff(now, windowDays);
-    const spanMs = Math.max(1, Number(now) - cutoff);
+    const mode = normalizeSortMode(sortMode);
     const results = [];
     for (const thread of threads) {
       if (!thread || !Number.isFinite(thread.lastActivityAt) || thread.lastActivityAt < cutoff) {
@@ -388,23 +429,48 @@
       if (!hasOwn(allowedForums, String(thread.forumId))) {
         continue;
       }
-      const baseScore = scoreThread(thread, queryTokens);
-      if (baseScore === null) {
+      const match = analyzeThreadMatch(thread, queryTokens);
+      if (!match) {
         continue;
       }
-      const recency = Math.min(1, Math.max(0, (thread.lastActivityAt - cutoff) / spanMs));
-      results.push({ thread, score: baseScore + recency * 50 });
+      results.push({ thread, match, score: match.score });
     }
     results.sort((left, right) => {
-      if (right.score !== left.score) {
-        return right.score - left.score;
+      if (mode === SORT_MODES.RELEVANCE) {
+        return compareImportance(left, right);
       }
       if (right.thread.lastActivityAt !== left.thread.lastActivityAt) {
         return right.thread.lastActivityAt - left.thread.lastActivityAt;
       }
-      return String(right.thread.id).localeCompare(String(left.thread.id));
+      return compareImportance(left, right);
     });
     return results;
+  }
+
+  function saveSortMode(storage, sortMode) {
+    if (!storage) {
+      return;
+    }
+    try {
+      storage.setItem(SORT_MODE_STORAGE_KEY, normalizeSortMode(sortMode));
+    } catch {
+      // Storage can be unavailable; the toggle still works on the current page.
+    }
+  }
+
+  function readSortMode(storage, fallback = DEFAULT_SORT_MODE) {
+    if (!storage) {
+      return normalizeSortMode(fallback);
+    }
+    try {
+      const stored = storage.getItem(SORT_MODE_STORAGE_KEY);
+      if (stored === SORT_MODES.NEWEST || stored === SORT_MODES.RELEVANCE) {
+        return stored;
+      }
+    } catch {
+      // Ignore unavailable storage.
+    }
+    return normalizeSortMode(fallback);
   }
 
   function detectChallenge(doc) {
@@ -1258,7 +1324,7 @@
     (doc.head || doc.documentElement).appendChild(style);
   }
 
-  function buildResultsBlock(doc, { query, matches, total, totalThreads, status, limit }) {
+  function buildResultsBlock(doc, { query, matches, total, totalThreads, status, limit, sortMode = DEFAULT_SORT_MODE, onSortChange = null }) {
     const section = doc.createElement('section');
     section.id = RESULTS_ID;
     section.className = 'block kk-title-search';
@@ -1276,6 +1342,27 @@
     count.className = 'kk-title-search__count';
     count.textContent = `(${formatCount(total)})`;
     heading.appendChild(count);
+
+    if (matches.length && typeof onSortChange === 'function') {
+      const sortControl = doc.createElement('span');
+      sortControl.className = 'kk-title-search__sort';
+      sortControl.appendChild(doc.createTextNode('Sort: '));
+      for (const [value, label] of [[SORT_MODES.NEWEST, 'Newest'], [SORT_MODES.RELEVANCE, 'Relevance']]) {
+        const button = doc.createElement('button');
+        button.type = 'button';
+        button.className = `kk-title-search__sort-button${value === sortMode ? ' is-active' : ''}`;
+        button.setAttribute('data-sort-mode', value);
+        button.setAttribute('aria-pressed', String(value === sortMode));
+        button.textContent = label;
+        button.addEventListener('click', () => {
+          if (value !== sortMode) {
+            onSortChange(value);
+          }
+        });
+        sortControl.appendChild(button);
+      }
+      heading.appendChild(sortControl);
+    }
     container.appendChild(heading);
 
     const body = doc.createElement('div');
@@ -1354,12 +1441,14 @@
     status = '',
     limit = MAX_RESULTS,
     allowedForums = PUBLIC_FORUMS,
+    sortMode = DEFAULT_SORT_MODE,
+    onSortChange = null,
   }) {
     const existing = doc.getElementById(RESULTS_ID);
     if (existing) {
       existing.remove();
     }
-    const matches = searchThreads(threads, query, { now, allowedForums });
+    const matches = searchThreads(threads, query, { now, allowedForums, sortMode });
     ensureResultsStyle(doc);
     const block = buildResultsBlock(doc, {
       query,
@@ -1368,6 +1457,8 @@
       totalThreads: Array.isArray(threads) ? threads.length : 0,
       status,
       limit,
+      sortMode,
+      onSortChange,
     });
     const point = findInsertionPoint(doc);
     if (!point) {
@@ -1565,16 +1656,29 @@
         forumScan: { status: 'skipped' },
       };
       const getThreads = () => getAllThreads(db);
+      let sortMode = readSortMode(storage);
+      const handleSortChange = (nextMode) => {
+        const normalized = normalizeSortMode(nextMode);
+        if (normalized === sortMode) {
+          return;
+        }
+        sortMode = normalized;
+        saveSortMode(storage, sortMode);
+        render(threads);
+      };
       const render = (threads) => injectLocalResults({
         doc,
         query: request.query,
         threads,
         now: now(),
         status: buildIndexStatus(threads.length, sync),
+        sortMode,
+        onSortChange: handleSortChange,
       });
+      let threads = [];
 
       disconnectResultsObserver(doc);
-      let threads = await getThreads();
+      threads = await getThreads();
       let ui = render(threads);
       watchLocalResults(doc, () => render(threads));
 
@@ -1659,6 +1763,9 @@
     DAY_MS,
     SHARED_INDEX_URL,
     SHARED_INDEX_URL_STORAGE_KEY,
+    SORT_MODE_STORAGE_KEY,
+    DEFAULT_SORT_MODE,
+    SORT_MODES,
     INDEX_FORMAT,
     INDEX_FORMAT_VERSION,
     NEW_POSTS_PATH,
@@ -1673,6 +1780,9 @@
     parseThreadUrl,
     buildThreadUrl,
     searchThreads,
+    readSortMode,
+    saveSortMode,
+    normalizeSortMode,
     detectChallenge,
     parseThreadList,
     parseRssFeed,
