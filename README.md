@@ -147,14 +147,15 @@ node tools/build-index.mjs `
 
 `npm run update:rss` runs the global RSS refresh and the build in one step. Merging preserves the earlier `startedAt` and non-empty `prefix` metadata from the HTML backfill when an RSS record updates a thread. Both crawlers ignore `<content:encoded>` post bodies and never crawl login-only sections.
 
-To publish the generated `.json.gz` snapshot to Cloudflare Pages, upload a directory containing the snapshot and a `_headers` file with `Access-Control-Allow-Origin: *`. Authenticate Wrangler with `npx wrangler login` or `CLOUDFLARE_API_TOKEN` plus `CLOUDFLARE_ACCOUNT_ID`, then create the project once and deploy:
+To publish the generated `.json.gz` snapshot to Cloudflare Pages, set `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in the environment and run the deploy helper (Linux/macOS/bash). It stages the snapshot with the required `_headers` file and uploads it via Wrangler:
 
-```powershell
-npx wrangler pages project create kitty-kats-title-index --production-branch main
-npx wrangler pages deploy deploy-pages --project-name kitty-kats-title-index --branch main
+```bash
+npm run deploy:pages
 ```
 
-Never commit `exports/`, `deploy-pages/` or the snapshot.
+Create the Pages project once beforehand with `npx wrangler pages project create kitty-kats-title-index --production-branch main` if it does not exist. Never commit `exports/`, staging directories or the snapshot.
+
+For periodic incremental updates, schedule `npm run update:rss` followed by `npm run deploy:pages` (for example hourly via cron or a systemd timer), keeping the API token in a restricted local file outside the repository.
 
 `build-index.mjs` options:
 
@@ -207,6 +208,7 @@ tests/                            Node tests, HTML fixtures and helpers
 tools/crawl-html.mjs              maintainer HTML 180-day backfill crawler
 tools/crawl-index.mjs             maintainer RSS crawler and global incremental refresh
 tools/socks_fetch.py              optional SOCKS5 fetch helper for the HTML crawler
+tools/deploy-pages.sh             Cloudflare Pages deploy helper (env credentials)
 tools/build-index.mjs             maintainer tool for minimal public index snapshots
 docs/index-format.md              shared index schema, validation and hosting notes
 package.json                      npm scripts and dev dependencies

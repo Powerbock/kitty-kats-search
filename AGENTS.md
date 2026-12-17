@@ -83,6 +83,7 @@ This repository contains a public userscript that restores title search for rece
 - `tools/crawl-index.mjs` – maintainer RSS crawler for the public crawl export
 - `tools/crawl-html.mjs` – maintainer HTML 180-day backfill crawler
 - `tools/socks_fetch.py` – optional SOCKS5 fetch helper for the HTML crawler
+- `tools/deploy-pages.sh` – Cloudflare Pages deploy helper using environment credentials
 - `tools/build-index.mjs` – shared-index build/export CLI
 - `docs/index-format.md` – shared index schema and hosting notes
 - `package.json`, `package-lock.json` – npm scripts and dev dependencies
