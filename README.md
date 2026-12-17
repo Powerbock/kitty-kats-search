@@ -28,6 +28,8 @@ The board's built-in search still finds older threads, but its server-side index
 
 ### Example
 
+![Mockup of the local title matches block on the search page](docs/search-mockup.png)
+
 Searching for `stefani undercover angel` finds thread `2938029`:
 
 https://kitty-kats.net/threads/stefani-undercover-angel-2-79-pictures-hi-res-16-dec-2026.2938029/
