@@ -1,6 +1,6 @@
 # Full-text post search – preparation plan (not implemented)
 
-Status: **proposal only**. The current project rules in `AGENTS.md` allow
+Status: **internal prototype on branch `feature/fulltext-search`**. The title-only production site remains unchanged. Public release still requires explicit approval from the board administration. The current project rules in `AGENTS.md` allow
 thread titles and public metadata only. Post content must not be crawled,
 stored or indexed until the forum administration has explicitly approved it.
 The request for approval is with the board administration.
@@ -111,6 +111,23 @@ post-content snapshot to avoid bloating the title index:
 3. May post text be stored locally in users' browsers over a longer period, or
    should it be loaded briefly / on demand?
 4. What removal deadline applies if approval is withdrawn?
+
+## Internal prototype status
+
+Implemented and tested on the local feature branch (not merged to `main`, not released):
+
+- `tools/crawl-posts.mjs` (public thread pages, text only, backwards page walk, checkpoint, optional SOCKS5) and `tools/build-post-index.mjs` (per-forum `kk-post-index-<id>.json.gz` + manifest)
+- Parser/validator/search/import functions in the userscript and a separate `kk_post_search` IndexedDB
+- Opt-in UI block "Local post matches" with forum filter, sort toggle, safe excerpt and link to the exact post (`/threads/<slug>.<id>/post-<postId>`)
+- Internal test sample: 3 threads / 13 posts in forum chunks 15 and 27, deployed only as Cloudflare Pages preview branch `fulltext-test` (`https://fulltext-test.kitty-kats-title-index.pages.dev/`)
+- Tests: all Node unit/runtime tests pass; live preview import tested in Node
+
+Browser test activation (local only, via DevTools console):
+
+```js
+localStorage.setItem('kk_title_search.postSearchEnabled', '1');
+localStorage.setItem('kk_title_search.postIndexBase', 'https://fulltext-test.kitty-kats-title-index.pages.dev/');
+```
 
 ## Implementation checklist after approval
 

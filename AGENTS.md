@@ -1,5 +1,13 @@
 # AGENTS.md – Kitty-Kats Title Search
 
+> **Experimental branch notice (`feature/fulltext-search`):** This branch prepares
+> optional post-content search for internal testing only. Post text may be
+> collected locally and tested here, but nothing from this branch may be merged
+> into `main`, deployed to the production Cloudflare Pages URL, or released to
+> users until the board administration explicitly approves post-content indexing.
+> `main` remains strictly title-only. Do not commit generated post snapshots or
+> crawled post text.
+
 ## Purpose
 
 This repository contains a public userscript that restores title search for recent threads on kitty-kats.net. The board's native search index is stale and cannot be rebuilt because the administrator is unreachable. The userscript supplements the existing search page with local results.
@@ -85,6 +93,8 @@ This repository contains a public userscript that restores title search for rece
 - `tools/crawl-index.mjs` – maintainer RSS crawler for the public crawl export
 - `tools/crawl-html.mjs` – maintainer HTML 180-day backfill crawler
 - `tools/socks_fetch.py` – optional SOCKS5 fetch helper for the HTML crawler
+- `tools/crawl-posts.mjs` – internal-only post crawler (experimental branch)
+- `tools/build-post-index.mjs` – internal-only post chunk builder (experimental branch)
 - `tools/deploy-pages.sh` – Cloudflare Pages deploy helper using environment credentials
 - `tools/build-index.mjs` – shared-index build/export CLI
 - `docs/index-format.md` – shared index schema and hosting notes

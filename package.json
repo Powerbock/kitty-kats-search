@@ -15,7 +15,9 @@
     "crawl:index": "node tools/crawl-index.mjs",
     "crawl:html": "node tools/crawl-html.mjs",
     "update:rss": "node tools/crawl-index.mjs --global-only && node tools/build-index.mjs --input exports/crawl.json --output exports/kk-title-index.json --gzip",
-    "deploy:pages": "bash tools/deploy-pages.sh"
+    "deploy:pages": "bash tools/deploy-pages.sh",
+    "crawl:posts": "node tools/crawl-posts.mjs",
+    "build:post-index": "node tools/build-post-index.mjs"
   },
   "devDependencies": {
     "fake-indexeddb": "^6.2.9",

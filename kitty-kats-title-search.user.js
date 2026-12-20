@@ -29,6 +29,18 @@
   const SHARED_INDEX_URL_STORAGE_KEY = 'kk_title_search.sharedIndexUrl';
   const SORT_MODE_STORAGE_KEY = 'kk_title_search.sortMode';
   const FORUM_FILTER_STORAGE_KEY = 'kk_title_search.forumFilter';
+  const POST_SEARCH_ENABLED_STORAGE_KEY = 'kk_title_search.postSearchEnabled';
+  const POST_INDEX_BASE_STORAGE_KEY = 'kk_title_search.postIndexBase';
+  const POST_DB_NAME = 'kk_post_search';
+  const POST_DB_VERSION = 1;
+  const POST_INDEX_FORMAT = 'kk-post-index';
+  const POST_INDEX_VERSION = 1;
+  const POST_MANIFEST_FORMAT = 'kk-post-manifest';
+  const POST_MANIFEST_VERSION = 1;
+  const POST_RESULTS_ID = 'kk-post-search-results';
+  const POST_RESULTS_HEADING_ID = 'kk-post-search-heading';
+  const POST_SEARCH_MAX_RESULTS = 100;
+  const POST_MAX_TEXT_LENGTH = 50000;
   const DEFAULT_FORUM_FILTER = 'all';
   const DEFAULT_SORT_MODE = 'newest';
   const SORT_MODES = Object.freeze({ NEWEST: 'newest', RELEVANCE: 'relevance' });
@@ -139,6 +151,7 @@
     '.kk-title-search .kk-title-search__prefix { margin-right: .4em; }',
     '.kk-title-search .kk-title-search__meta { margin-top: 3px; font-size: .85em; opacity: .75; }',
     '.kk-title-search .kk-title-search__empty, .kk-title-search .kk-title-search__note { padding: 10px 15px; font-size: .9em; opacity: .8; }',
+    '.kk-post-search .kk-post-search__excerpt { margin-top: 5px; font-size: .9em; line-height: 1.45; opacity: .86; white-space: pre-wrap; }',
   ].join('\n');
 
   class PageFetchError extends Error {
@@ -719,6 +732,76 @@
       return null;
     }
     return next.href;
+  }
+
+  function findPrevPageUrl(doc, currentUrl) {
+    if (!doc || detectChallenge(doc)) {
+      return null;
+    }
+    const link = doc.querySelector('.pageNav-jump--prev[href]')
+      || doc.querySelector('a.pageNav-jump--prev[href]')
+      || doc.querySelector('.pageNavSimple-el--prev[href]');
+    if (!link) {
+      return null;
+    }
+    let prev;
+    try {
+      prev = new URL(link.getAttribute('href'), currentUrl);
+    } catch {
+      return null;
+    }
+    if (prev.protocol !== 'https:' || prev.origin !== SITE_ORIGIN) {
+      return null;
+    }
+    return prev.href;
+  }
+
+  function extractPostText(element) {
+    if (!element) {
+      return '';
+    }
+    const clone = element.cloneNode(true);
+    for (const ignored of Array.from(clone.querySelectorAll('.bbCodeQuote, .message-signature, script, style, img, svg, oembed'))) {
+      ignored.remove();
+    }
+    const text = collapseWhitespace(clone.textContent || '');
+    return text.length > POST_MAX_TEXT_LENGTH ? text.slice(0, POST_MAX_TEXT_LENGTH) : text;
+  }
+
+  function parsePostPage(doc, { threadId = '', currentUrl = `${SITE_ORIGIN}/` } = {}) {
+    if (!doc || detectChallenge(doc)) {
+      return { posts: [], prevUrl: null };
+    }
+    const parsed = new Map();
+    for (const message of Array.from(doc.querySelectorAll('article.message[data-content^="post-"]'))) {
+      const content = message.getAttribute('data-content') || '';
+      const idMatch = /^post-([1-9]\d{0,14})$/.exec(content);
+      if (!idMatch) {
+        continue;
+      }
+      const postId = idMatch[1];
+      const time = message.querySelector('.message-attribution-main time.u-dt')
+        || message.querySelector('.message-content time.u-dt')
+        || message.querySelector('time.u-dt');
+      const postedAt = readTimeValue(time);
+      if (postedAt === null) {
+        continue;
+      }
+      const body = message.querySelector('.message-userContent .bbWrapper')
+        || message.querySelector('.message-body .bbWrapper');
+      const text = extractPostText(body);
+      if (!text) {
+        continue;
+      }
+      const previous = parsed.get(postId);
+      if (!previous || postedAt >= previous.postedAt) {
+        parsed.set(postId, { id: postId, postedAt, text });
+      }
+    }
+    return {
+      posts: [...parsed.values()].sort((left, right) => left.postedAt - right.postedAt || Number(left.id) - Number(right.id)),
+      prevUrl: findPrevPageUrl(doc, currentUrl),
+    };
   }
 
   function requestResult(request) {
@@ -1555,6 +1638,590 @@
     return { inserted: true, total: matches.length, shown: Math.min(matches.length, limit) };
   }
 
+  function validatePostManifest(payload, { allowedForums = PUBLIC_FORUMS } = {}) {
+    if (!payload || payload.format !== POST_MANIFEST_FORMAT || payload.version !== POST_MANIFEST_VERSION
+      || payload.windowDays !== WINDOW_DAYS || !Array.isArray(payload.chunks)) {
+      return null;
+    }
+    if (Number.isNaN(Date.parse(payload.generatedAt))) {
+      return null;
+    }
+    const chunks = [];
+    const seen = new Set();
+    for (const raw of payload.chunks) {
+      const forumId = Number(raw && raw.forumId);
+      const file = raw && typeof raw.file === 'string' ? raw.file.trim() : '';
+      if (!Number.isInteger(forumId) || !hasOwn(allowedForums, String(forumId)) || seen.has(forumId)) {
+        continue;
+      }
+      if (!file || file.includes('/') || file.includes('\\') || file.includes('..') || !file.endsWith('.json.gz')) {
+        continue;
+      }
+      seen.add(forumId);
+      chunks.push({ forumId, file });
+    }
+    return { generatedAt: new Date(payload.generatedAt).toISOString(), chunks };
+  }
+
+  function validatePostIndex(payload, {
+    now = Date.now(),
+    windowDays = WINDOW_DAYS,
+    allowedForums = PUBLIC_FORUMS,
+  } = {}) {
+    if (!payload || payload.format !== POST_INDEX_FORMAT || payload.version !== POST_INDEX_VERSION
+      || payload.windowDays !== WINDOW_DAYS || !Array.isArray(payload.threads)) {
+      return null;
+    }
+    if (Number.isNaN(Date.parse(payload.generatedAt))) {
+      return null;
+    }
+    const forumId = Number(payload.forumId);
+    if (!Number.isInteger(forumId) || !hasOwn(allowedForums, String(forumId))) {
+      return null;
+    }
+    const cutoff = windowCutoff(now, windowDays);
+    const threads = [];
+    const threadIds = new Set();
+    for (const rawThread of payload.threads) {
+      if (!rawThread) {
+        continue;
+      }
+      const id = String(rawThread.id == null ? '' : rawThread.id);
+      const slug = typeof rawThread.slug === 'string' ? rawThread.slug : '';
+      const title = collapseWhitespace(rawThread.title);
+      if (!/^[1-9]\d{0,14}$/.test(id) || !isValidSlug(slug) || !title || title.length > 600 || threadIds.has(id)) {
+        continue;
+      }
+      const posts = [];
+      const postIds = new Set();
+      for (const rawPost of Array.isArray(rawThread.posts) ? rawThread.posts : []) {
+        if (!rawPost) {
+          continue;
+        }
+        const postId = String(rawPost.id == null ? '' : rawPost.id);
+        const postedAt = Number(rawPost.postedAt);
+        const text = collapseWhitespace(rawPost.text);
+        if (!/^[1-9]\d{0,14}$/.test(postId) || postIds.has(postId) || !Number.isFinite(postedAt)
+          || postedAt < cutoff || !text) {
+          continue;
+        }
+        postIds.add(postId);
+        posts.push({
+          id: postId,
+          postedAt,
+          text: text.length > POST_MAX_TEXT_LENGTH ? text.slice(0, POST_MAX_TEXT_LENGTH) : text,
+        });
+      }
+      if (!posts.length) {
+        continue;
+      }
+      posts.sort((left, right) => left.postedAt - right.postedAt || Number(left.id) - Number(right.id));
+      threadIds.add(id);
+      threads.push({ id, slug, title, forumId, forumLabel: allowedForums[String(forumId)], posts });
+    }
+    return {
+      generatedAt: new Date(payload.generatedAt).toISOString(),
+      forumId,
+      forumLabel: allowedForums[String(forumId)],
+      threads,
+    };
+  }
+
+  function buildPostExcerpt(text, queryTokens, maxLength = 220) {
+    const clean = collapseWhitespace(text);
+    if (clean.length <= maxLength) {
+      return clean;
+    }
+    const lower = clean.toLowerCase();
+    let best = -1;
+    for (const token of queryTokens) {
+      const index = lower.indexOf(token);
+      if (index >= 0 && (best < 0 || index < best)) {
+        best = index;
+      }
+    }
+    if (best < 0) {
+      return `${clean.slice(0, maxLength).trim()}\u2026`;
+    }
+    const start = Math.max(0, best - 80);
+    const end = Math.min(clean.length, start + maxLength);
+    return `${start > 0 ? '\u2026' : ''}${clean.slice(start, end).trim()}${end < clean.length ? '\u2026' : ''}`;
+  }
+
+  function searchPostThreads(threads, query, {
+    now = Date.now(),
+    windowDays = WINDOW_DAYS,
+    allowedForums = PUBLIC_FORUMS,
+    forumFilter = DEFAULT_FORUM_FILTER,
+    sortMode = DEFAULT_SORT_MODE,
+    limit = POST_SEARCH_MAX_RESULTS,
+  } = {}) {
+    const queryTokens = tokenizeTitle(query);
+    if (!queryTokens.length || !Array.isArray(threads)) {
+      return [];
+    }
+    const cutoff = windowCutoff(now, windowDays);
+    const mode = normalizeSortMode(sortMode);
+    const forum = normalizeForumFilter(forumFilter, allowedForums);
+    const matches = [];
+    for (const thread of threads) {
+      if (!thread || !hasOwn(allowedForums, String(thread.forumId))) {
+        continue;
+      }
+      if (forum !== DEFAULT_FORUM_FILTER && String(thread.forumId) !== forum) {
+        continue;
+      }
+      for (const post of Array.isArray(thread.posts) ? thread.posts : []) {
+        if (!post || !Number.isFinite(post.postedAt) || post.postedAt < cutoff || typeof post.text !== 'string') {
+          continue;
+        }
+        const normalized = normalizeText(post.text);
+        if (!normalized) {
+          continue;
+        }
+        const postTokens = normalized.split(' ');
+        const postTokenSet = new Set(postTokens);
+        if (!queryTokens.every((token) => postTokenSet.has(token))) {
+          continue;
+        }
+        const phrase = containsPhrase(postTokens, queryTokens);
+        let occurrences = 0;
+        for (const token of postTokens) {
+          if (queryTokens.includes(token)) {
+            occurrences += 1;
+          }
+        }
+        const excerpt = buildPostExcerpt(post.text, queryTokens);
+        matches.push({
+          thread,
+          post,
+          forumLabel: allowedForums[String(thread.forumId)],
+          excerpt,
+          score: (phrase ? 1000 : 0) + occurrences,
+          phrase,
+        });
+      }
+    }
+    matches.sort((left, right) => {
+      if (mode === SORT_MODES.RELEVANCE) {
+        if (left.phrase !== right.phrase) {
+          return left.phrase ? -1 : 1;
+        }
+        if (left.score !== right.score) {
+          return right.score - left.score;
+        }
+      }
+      if (right.post.postedAt !== left.post.postedAt) {
+        return right.post.postedAt - left.post.postedAt;
+      }
+      if (right.thread.id !== left.thread.id) {
+        return String(right.thread.id).localeCompare(String(left.thread.id));
+      }
+      return String(right.post.id).localeCompare(String(left.post.id));
+    });
+    return matches.slice(0, limit);
+  }
+
+  function readPostSearchEnabled(storage) {
+    if (!storage) {
+      return false;
+    }
+    try {
+      const value = storage.getItem(POST_SEARCH_ENABLED_STORAGE_KEY);
+      return value === '1' || value === 'true';
+    } catch {
+      return false;
+    }
+  }
+
+  function writePostSearchEnabled(storage, enabled) {
+    if (!storage) {
+      return;
+    }
+    try {
+      storage.setItem(POST_SEARCH_ENABLED_STORAGE_KEY, enabled ? '1' : '0');
+    } catch {
+      // Ignore unavailable storage.
+    }
+  }
+
+  function resolvePostIndexBase(storage) {
+    let candidate = '';
+    try {
+      candidate = String(storage && storage.getItem(POST_INDEX_BASE_STORAGE_KEY) || '').trim();
+    } catch {
+      candidate = '';
+    }
+    if (!candidate) {
+      return '';
+    }
+    try {
+      const url = new URL(candidate.endsWith('/') ? candidate : `${candidate}/`);
+      return url.protocol === 'https:' ? url.href : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function openPostDatabase(idb, name = POST_DB_NAME, version = POST_DB_VERSION) {
+    if (!idb) {
+      return Promise.reject(new Error('IndexedDB is unavailable'));
+    }
+    return new Promise((resolve, reject) => {
+      let request;
+      try {
+        request = idb.open(name, version);
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains('postThreads')) {
+          const store = db.createObjectStore('postThreads', { keyPath: 'threadId' });
+          store.createIndex('forumId', 'forumId', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('meta')) {
+          db.createObjectStore('meta', { keyPath: 'key' });
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error('Could not open post IndexedDB'));
+      request.onblocked = () => reject(new Error('Post IndexedDB upgrade is blocked'));
+    });
+  }
+
+  async function getAllPostThreads(db) {
+    const transaction = db.transaction('postThreads', 'readonly');
+    const done = transactionDone(transaction);
+    const records = await requestResult(transaction.objectStore('postThreads').getAll());
+    await done;
+    return Array.isArray(records) ? records : [];
+  }
+
+  async function replaceForumPosts(db, forumId, threads) {
+    const transaction = db.transaction('postThreads', 'readwrite');
+    const done = transactionDone(transaction);
+    const store = transaction.objectStore('postThreads');
+    const index = store.index('forumId');
+    await new Promise((resolve, reject) => {
+      const cursorRequest = index.openKeyCursor();
+      cursorRequest.onsuccess = () => {
+        const cursor = cursorRequest.result;
+        if (!cursor) {
+          resolve();
+          return;
+        }
+        if (String(cursor.key) === String(forumId)) {
+          store.delete(cursor.primaryKey);
+        }
+        cursor.continue();
+      };
+      cursorRequest.onerror = () => reject(cursorRequest.error || new Error('Post cursor failed'));
+    });
+    for (const thread of threads) {
+      store.put({ threadId: thread.id, forumId, thread });
+    }
+    await done;
+  }
+
+  async function syncPostIndex(db, {
+    baseUrl = '',
+    fetchImpl = null,
+    now = Date.now(),
+    allowedForums = PUBLIC_FORUMS,
+    onProgress = null,
+  } = {}) {
+    if (!baseUrl) {
+      return { status: 'disabled', error: 'missing-base' };
+    }
+    if (typeof fetchImpl !== 'function') {
+      return { status: 'error', error: 'network', loadedForums: 0 };
+    }
+    let manifestUrl;
+    try {
+      manifestUrl = new URL('kk-post-manifest.json', baseUrl).href;
+    } catch {
+      return { status: 'error', error: 'invalid-base', loadedForums: 0 };
+    }
+    let response;
+    try {
+      response = await fetchImpl(manifestUrl, {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        cache: 'no-store',
+        redirect: 'follow',
+      });
+    } catch {
+      return { status: 'error', error: 'network', loadedForums: 0 };
+    }
+    if (!response || !response.ok) {
+      return { status: 'error', error: `http-${response && response.status ? response.status : 0}`, loadedForums: 0 };
+    }
+    let manifest;
+    try {
+      manifest = validatePostManifest(await response.json(), { allowedForums });
+    } catch {
+      manifest = null;
+    }
+    if (!manifest) {
+      return { status: 'error', error: 'invalid-manifest', loadedForums: 0 };
+    }
+    let loadedForums = 0;
+    let postCount = 0;
+    let threadCount = 0;
+    for (const chunk of manifest.chunks) {
+      try {
+        const chunkUrl = new URL(chunk.file, baseUrl).href;
+        const chunkResponse = await fetchImpl(chunkUrl, {
+          method: 'GET',
+          mode: 'cors',
+          credentials: 'omit',
+          cache: 'no-store',
+          redirect: 'follow',
+        });
+        if (!chunkResponse || !chunkResponse.ok) {
+          continue;
+        }
+        const payload = await decodeIndexBytes(await chunkResponse.arrayBuffer());
+        const validated = validatePostIndex(payload, { now, allowedForums });
+        if (!validated || validated.forumId !== chunk.forumId) {
+          continue;
+        }
+        await replaceForumPosts(db, validated.forumId, validated.threads);
+        loadedForums += 1;
+        threadCount += validated.threads.length;
+        postCount += validated.threads.reduce((sum, thread) => sum + thread.posts.length, 0);
+        if (typeof onProgress === 'function') {
+          try {
+            await onProgress({ loadedForums, threadCount, postCount });
+          } catch {
+            // Progress errors must not abort the import.
+          }
+        }
+      } catch {
+        // Skip a broken chunk; keep other forums and the title index working.
+      }
+    }
+    return {
+      status: loadedForums > 0 ? 'imported' : 'error',
+      loadedForums,
+      threadCount,
+      postCount,
+      error: loadedForums > 0 ? null : 'no-chunks',
+    };
+  }
+
+  function buildPostUrl(thread, post) {
+    const id = String(thread && thread.id || '');
+    const postId = String(post && post.id || '');
+    const slug = thread && thread.slug ? encodeURIComponent(thread.slug) : '';
+    if (!/^[1-9]\d{0,14}$/.test(id) || !/^[1-9]\d{0,14}$/.test(postId) || !isValidSlug(thread.slug || '')) {
+      return '';
+    }
+    return slug
+      ? `${SITE_ORIGIN}/threads/${slug}.${id}/post-${postId}`
+      : `${SITE_ORIGIN}/threads/${id}/post-${postId}`;
+  }
+
+  function buildPostResultsBlock(doc, {
+    query,
+    matches,
+    total,
+    status,
+    limit = POST_SEARCH_MAX_RESULTS,
+    sortMode = DEFAULT_SORT_MODE,
+    onSortChange = null,
+    forumFilter = DEFAULT_FORUM_FILTER,
+    onForumFilterChange = null,
+    now = Date.now(),
+  }) {
+    const section = doc.createElement('section');
+    section.id = POST_RESULTS_ID;
+    section.className = 'block kk-title-search kk-post-search';
+    section.setAttribute('aria-labelledby', POST_RESULTS_HEADING_ID);
+
+    const container = doc.createElement('div');
+    container.className = 'block-container';
+    section.appendChild(container);
+
+    const heading = doc.createElement('h2');
+    heading.id = POST_RESULTS_HEADING_ID;
+    heading.className = 'block-header kk-title-search__header';
+    heading.appendChild(doc.createTextNode('Local post matches '));
+    const count = doc.createElement('span');
+    count.className = 'kk-title-search__count';
+    count.textContent = `(${formatCount(total)})`;
+    heading.appendChild(count);
+
+    const controls = doc.createElement('span');
+    controls.className = 'kk-title-search__controls';
+    if (typeof onForumFilterChange === 'function') {
+      const filterControl = doc.createElement('span');
+      filterControl.className = 'kk-title-search__filter';
+      filterControl.appendChild(doc.createTextNode('Forum: '));
+      const select = doc.createElement('select');
+      select.className = 'kk-title-search__forum-filter';
+      select.setAttribute('aria-label', 'Filter local post matches by forum');
+      const allOption = doc.createElement('option');
+      allOption.value = DEFAULT_FORUM_FILTER;
+      allOption.textContent = 'All forums';
+      select.appendChild(allOption);
+      for (const [id, label] of Object.entries(PUBLIC_FORUMS).sort((a, b) => a[1].localeCompare(b[1]))) {
+        const option = doc.createElement('option');
+        option.value = id;
+        option.textContent = label;
+        select.appendChild(option);
+      }
+      select.value = normalizeForumFilter(forumFilter);
+      select.addEventListener('change', () => {
+        const next = normalizeForumFilter(select.value);
+        if (next !== normalizeForumFilter(forumFilter)) {
+          onForumFilterChange(next);
+        }
+      });
+      filterControl.appendChild(select);
+      controls.appendChild(filterControl);
+    }
+    if (matches.length && typeof onSortChange === 'function') {
+      const sortControl = doc.createElement('span');
+      sortControl.className = 'kk-title-search__sort';
+      sortControl.appendChild(doc.createTextNode('Sort: '));
+      for (const [value, label] of [[SORT_MODES.NEWEST, 'Newest'], [SORT_MODES.RELEVANCE, 'Relevance']]) {
+        const button = doc.createElement('button');
+        button.type = 'button';
+        button.className = `kk-title-search__sort-button${value === sortMode ? ' is-active' : ''}`;
+        button.setAttribute('data-sort-mode', value);
+        button.setAttribute('aria-pressed', String(value === sortMode));
+        button.textContent = label;
+        button.addEventListener('click', () => {
+          if (value !== sortMode) {
+            onSortChange(value);
+          }
+        });
+        sortControl.appendChild(button);
+      }
+      controls.appendChild(sortControl);
+    }
+    if (controls.children.length) {
+      heading.appendChild(controls);
+    }
+    container.appendChild(heading);
+
+    const body = doc.createElement('div');
+    body.className = 'block-body';
+    container.appendChild(body);
+
+    const statusLine = doc.createElement('div');
+    statusLine.className = 'kk-title-search__status';
+    statusLine.textContent = status;
+    body.appendChild(statusLine);
+
+    if (!matches.length) {
+      const empty = doc.createElement('div');
+      empty.className = 'kk-title-search__empty';
+      empty.textContent = `No local post matches for "${query}".`;
+      body.appendChild(empty);
+      return section;
+    }
+
+    const list = doc.createElement('ol');
+    list.className = 'kk-title-search__list';
+    for (const match of matches.slice(0, limit)) {
+      const item = doc.createElement('li');
+      item.className = 'kk-title-search__item';
+
+      const titleLine = doc.createElement('div');
+      titleLine.className = 'kk-title-search__title';
+      const link = doc.createElement('a');
+      link.href = buildPostUrl(match.thread, match.post);
+      link.textContent = match.thread.title;
+      titleLine.appendChild(link);
+      item.appendChild(titleLine);
+
+      const meta = doc.createElement('div');
+      meta.className = 'kk-title-search__meta';
+      meta.textContent = `Forum: ${match.forumLabel} \u00b7 Post from: ${formatDate(match.post.postedAt)}`;
+      item.appendChild(meta);
+
+      const excerpt = doc.createElement('div');
+      excerpt.className = 'kk-post-search__excerpt';
+      excerpt.textContent = match.excerpt;
+      item.appendChild(excerpt);
+
+      list.appendChild(item);
+    }
+    body.appendChild(list);
+    return section;
+  }
+
+  function findPostInsertionPoint(doc) {
+    const own = doc.getElementById(POST_RESULTS_ID);
+    const content = doc.querySelector('.p-body-pageContent');
+    if (content) {
+      const children = [...content.children].filter((element) => element !== own);
+      const titleBlock = children.find((element) => element.id === RESULTS_ID);
+      if (titleBlock) {
+        return { parent: content, before: titleBlock.nextElementSibling };
+      }
+      const point = findInsertionPoint(doc);
+      if (point) {
+        return point;
+      }
+    }
+    return findInsertionPoint(doc);
+  }
+
+  function injectPostResults({
+    doc,
+    query,
+    postThreads,
+    now = Date.now(),
+    status = '',
+    limit = POST_SEARCH_MAX_RESULTS,
+    allowedForums = PUBLIC_FORUMS,
+    sortMode = DEFAULT_SORT_MODE,
+    onSortChange = null,
+    forumFilter = DEFAULT_FORUM_FILTER,
+    onForumFilterChange = null,
+  }) {
+    const existing = doc.getElementById(POST_RESULTS_ID);
+    if (existing) {
+      existing.remove();
+    }
+    const matches = searchPostThreads(postThreads, query, {
+      now,
+      allowedForums,
+      forumFilter,
+      sortMode,
+      limit,
+    });
+    ensureResultsStyle(doc);
+    const block = buildPostResultsBlock(doc, {
+      query,
+      matches,
+      total: matches.length,
+      status,
+      limit,
+      sortMode,
+      onSortChange,
+      forumFilter,
+      onForumFilterChange,
+      now,
+    });
+    const point = findPostInsertionPoint(doc);
+    if (!point) {
+      return { inserted: false, total: matches.length, shown: Math.min(matches.length, limit) };
+    }
+    if (point.before && point.before.parentNode === point.parent) {
+      point.parent.insertBefore(block, point.before);
+    } else {
+      point.parent.appendChild(block);
+    }
+    return { inserted: true, total: matches.length, shown: Math.min(matches.length, limit) };
+  }
+
   function saveLastQuery(sessionStore, query, now = Date.now()) {
     const value = collapseWhitespace(query);
     if (!sessionStore || !value) {
@@ -1710,6 +2377,8 @@
     forumPageDelayMs = FORUM_SCAN_PAGE_DELAY_MS,
     sleep = defaultSleep,
     queryOverride = null,
+    postSearchEnabled = undefined,
+    postIndexBase = undefined,
   } = {}) {
     const page = getSearchPageInfo(locationObj);
     if (!page) {
@@ -1726,6 +2395,7 @@
       return { status: 'error', error: 'indexeddb-unavailable' };
     }
     let db;
+    let postDb = null;
     try {
       db = await openDatabase(idb, dbName);
     } catch {
@@ -1739,8 +2409,65 @@
         forumScan: { status: 'skipped' },
       };
       const getThreads = () => getAllThreads(db);
+      const postEnabled = postSearchEnabled !== undefined
+        ? Boolean(postSearchEnabled)
+        : readPostSearchEnabled(storage);
+      const postBaseUrl = postIndexBase !== undefined
+        ? String(postIndexBase || '')
+        : resolvePostIndexBase(storage);
+      const postActive = () => postEnabled && Boolean(postBaseUrl);
+      const postSync = {
+        status: postActive() ? 'loading' : 'skipped',
+        loadedForums: 0,
+        threadCount: 0,
+        postCount: 0,
+        error: null,
+      };
+      let postThreads = [];
+      let threads = [];
       let sortMode = readSortMode(storage);
       let forumFilter = readForumFilter(storage);
+      const rerender = () => {
+        const titleUi = injectLocalResults({
+          doc,
+          query: request.query,
+          threads,
+          now: now(),
+          status: buildIndexStatus(threads.length, sync),
+          sortMode,
+          onSortChange: handleSortChange,
+          forumFilter,
+          onForumFilterChange: handleForumFilterChange,
+        });
+        if (!postActive()) {
+          const existingPost = doc.getElementById(POST_RESULTS_ID);
+          if (existingPost) {
+            existingPost.remove();
+          }
+        } else {
+          const totalPosts = postThreads.reduce((sum, thread) => sum + (Array.isArray(thread.posts) ? thread.posts.length : 0), 0);
+          const parts = [`Post index: ${formatCount(totalPosts)} posts in ${formatCount(postThreads.length)} threads.`];
+          if (postSync.status === 'imported') {
+            parts.push('Post index updated.');
+          } else if (postSync.status === 'cached') {
+            parts.push('Post index unavailable; showing saved local post data.');
+          } else if (postSync.status === 'error') {
+            parts.push('Post index unavailable; title search still works.');
+          }
+          injectPostResults({
+            doc,
+            query: request.query,
+            postThreads,
+            now: now(),
+            status: parts.join(' '),
+            sortMode,
+            onSortChange: handleSortChange,
+            forumFilter,
+            onForumFilterChange: handleForumFilterChange,
+          });
+        }
+        return titleUi;
+      };
       const handleSortChange = (nextMode) => {
         const normalized = normalizeSortMode(nextMode);
         if (normalized === sortMode) {
@@ -1748,7 +2475,7 @@
         }
         sortMode = normalized;
         saveSortMode(storage, sortMode);
-        render(threads);
+        rerender();
       };
       const handleForumFilterChange = (nextFilter) => {
         const normalized = normalizeForumFilter(nextFilter);
@@ -1757,25 +2484,37 @@
         }
         forumFilter = normalized;
         saveForumFilter(storage, forumFilter);
-        render(threads);
+        rerender();
       };
-      const render = (threads) => injectLocalResults({
-        doc,
-        query: request.query,
-        threads,
-        now: now(),
-        status: buildIndexStatus(threads.length, sync),
-        sortMode,
-        onSortChange: handleSortChange,
-        forumFilter,
-        onForumFilterChange: handleForumFilterChange,
-      });
-      let threads = [];
 
       disconnectResultsObserver(doc);
       threads = await getThreads();
-      let ui = render(threads);
-      watchLocalResults(doc, () => render(threads));
+      let ui = rerender();
+      watchLocalResults(doc, () => rerender());
+
+      if (postActive()) {
+        try {
+          postDb = await openPostDatabase(idb);
+          const postResult = await syncPostIndex(postDb, {
+            baseUrl: postBaseUrl,
+            fetchImpl,
+            now: now(),
+            allowedForums: PUBLIC_FORUMS,
+          });
+          postThreads = (await getAllPostThreads(postDb)).map((row) => row.thread).filter(Boolean);
+          postSync.loadedForums = postResult.loadedForums || 0;
+          postSync.threadCount = postResult.threadCount || 0;
+          postSync.postCount = postResult.postCount || 0;
+          postSync.error = postResult.error || null;
+          postSync.status = postResult.status === 'imported'
+            ? 'imported'
+            : (postThreads.length ? 'cached' : 'error');
+        } catch {
+          postSync.status = 'error';
+          postSync.error = 'unexpected';
+        }
+        ui = rerender();
+      }
 
       if (autoSync) {
         const sharedUrl = sharedIndexUrl !== undefined ? sharedIndexUrl : resolveSharedIndexUrl(storage);
@@ -1790,7 +2529,7 @@
           sync.shared = { status: 'error', error: 'unexpected' };
         }
         threads = await getThreads();
-        ui = render(threads);
+        ui = rerender();
 
         try {
           sync.newPosts = await syncNewPosts(db, {
@@ -1805,7 +2544,7 @@
           sync.newPosts = { status: 'error', error: 'unexpected' };
         }
         threads = await getThreads();
-        ui = render(threads);
+        ui = rerender();
 
         const sharedUsable = sync.shared.status === 'imported' || sync.shared.status === 'fresh';
         if (sharedUsable) {
@@ -1813,7 +2552,7 @@
         } else {
           const totalForums = Object.keys(PUBLIC_FORUMS).length;
           sync.forumScan = { status: 'scanning', scanned: 0, total: totalForums };
-          ui = render(threads);
+          ui = rerender();
           try {
             sync.forumScan = await scanPublicForums(db, {
               fetchImpl,
@@ -1825,14 +2564,14 @@
               onProgress: async (progress) => {
                 sync.forumScan = { status: 'scanning', ...progress };
                 threads = await getThreads();
-                ui = render(threads);
+                ui = rerender();
               },
             });
           } catch {
             sync.forumScan = { status: 'error', error: 'unexpected' };
           }
           threads = await getThreads();
-          ui = render(threads);
+          ui = rerender();
         }
       }
 
@@ -1844,6 +2583,9 @@
         sync,
       };
     } finally {
+      if (postDb && typeof postDb.close === 'function') {
+        postDb.close();
+      }
       if (db && typeof db.close === 'function') {
         db.close();
       }
@@ -1863,6 +2605,16 @@
     SORT_MODES,
     FORUM_FILTER_STORAGE_KEY,
     DEFAULT_FORUM_FILTER,
+    POST_SEARCH_ENABLED_STORAGE_KEY,
+    POST_INDEX_BASE_STORAGE_KEY,
+    POST_DB_NAME,
+    POST_DB_VERSION,
+    POST_INDEX_FORMAT,
+    POST_INDEX_VERSION,
+    POST_MANIFEST_FORMAT,
+    POST_MANIFEST_VERSION,
+    POST_RESULTS_ID,
+    POST_SEARCH_MAX_RESULTS,
     INDEX_FORMAT,
     INDEX_FORMAT_VERSION,
     NEW_POSTS_PATH,
@@ -1887,6 +2639,23 @@
     parseThreadList,
     parseRssFeed,
     findNextPageUrl,
+    findPrevPageUrl,
+    parsePostPage,
+    validatePostManifest,
+    validatePostIndex,
+    searchPostThreads,
+    buildPostExcerpt,
+    buildPostUrl,
+    readPostSearchEnabled,
+    writePostSearchEnabled,
+    resolvePostIndexBase,
+    openPostDatabase,
+    getAllPostThreads,
+    replaceForumPosts,
+    syncPostIndex,
+    buildPostResultsBlock,
+    findPostInsertionPoint,
+    injectPostResults,
     openDatabase,
     getAllThreads,
     getMeta,

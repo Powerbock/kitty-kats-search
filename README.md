@@ -195,6 +195,19 @@ Upload the generated file to your static host and configure the URL as described
 - Cloudflare rate limits apply; the script backs off and never bypasses challenges.
 - Not affiliated with or endorsed by kitty-kats.net staff.
 
+## Experimental full-text branch (not released)
+
+Branch `feature/fulltext-search` contains an opt-in prototype for post-text search, prepared for internal testing while the board administration decides whether post-content indexing is permitted. It is **not** part of `main`, not released, and must not be shipped before explicit approval. See [docs/fulltext-search.md](docs/fulltext-search.md).
+
+Internal test flags (browser localStorage on kitty-kats.net):
+
+```js
+localStorage.setItem('kk_title_search.postSearchEnabled', '1');
+localStorage.setItem('kk_title_search.postIndexBase', 'https://fulltext-test.kitty-kats-title-index.pages.dev/');
+```
+
+The test chunks are built with `npm run crawl:posts` and `npm run build:post-index` and deployed only to a non-production Pages preview branch. The samples contain only the three test threads used for internal validation.
+
 ## Development
 
 Requirements: Node.js 20 or newer (tested on Node.js 26) and npm on Windows 11 or any other OS.
