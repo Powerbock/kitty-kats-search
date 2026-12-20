@@ -122,7 +122,7 @@ There are two ways to configure the URL:
 
 Plain `.json` and gzip-compressed files are supported. Gzip is detected by its magic bytes, not by the file extension, so a host that serves `.json.gz` with `Content-Encoding: gzip` also works. Index payloads are bounded in size before reading and after decompression (10 MiB compressed, 50 MiB decoded).
 
-The exact format, field list, validation rules and an example are in [docs/index-format.md](docs/index-format.md).
+The exact format, field list, validation rules and an example are in [docs/index-format.md](docs/index-format.md). Full-text search inside posts is not enabled; the preparation plan and the open permission question are documented in [docs/fulltext-search.md](docs/fulltext-search.md).
 
 ### Building an index snapshot
 
@@ -218,6 +218,7 @@ tools/socks_fetch.py              optional SOCKS5 fetch helper for the HTML craw
 tools/deploy-pages.sh             Cloudflare Pages deploy helper (env credentials)
 tools/build-index.mjs             maintainer tool for minimal public index snapshots
 docs/index-format.md              shared index schema, validation and hosting notes
+docs/fulltext-search.md           preparation plan for opt-in post full-text search (needs approval)
 package.json                      npm scripts and dev dependencies
 README.md
 AGENTS.md

@@ -88,6 +88,7 @@ This repository contains a public userscript that restores title search for rece
 - `tools/deploy-pages.sh` – Cloudflare Pages deploy helper using environment credentials
 - `tools/build-index.mjs` – shared-index build/export CLI
 - `docs/index-format.md` – shared index schema and hosting notes
+- `docs/fulltext-search.md` – preparation plan for opt-in post full-text search; post content remains forbidden until the administration explicitly approves it
 - `package.json`, `package-lock.json` – npm scripts and dev dependencies
 - `README.md`, `AGENTS.md`, `LICENSE`
 
