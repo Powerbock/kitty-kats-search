@@ -426,6 +426,67 @@ test('sort toggle switches between Newest and Relevance and persists the choice'
   assert.equal(api.readSortMode(storage), 'relevance');
 });
 
+test('forum filter dropdown restricts results, handles zero matches and persists the choice', async () => {
+  const idb = makeIdb();
+  const dbName = uniqueDbName('kk_ui_forum_filter');
+  await seedDatabase(idb, dbName, [
+    makeThread({ id: '2940070', slug: 'clover-f15', title: 'Clover Forum Fifteen', forumId: 15, lastActivityAt: FIXED_NOW - api.DAY_MS }),
+    makeThread({ id: '2940071', slug: 'clover-f118', title: 'Clover Forum 118', forumId: 118, lastActivityAt: FIXED_NOW - 2 * api.DAY_MS }),
+  ]);
+  const dom = fixtureDom('search-page.html', 'https://kitty-kats.net/search/?q=clover');
+  const doc = dom.window.document;
+  const values = new Map();
+  const storage = {
+    getItem: (key) => (values.has(key) ? values.get(key) : null),
+    setItem: (key, value) => { values.set(key, String(value)); },
+    removeItem: (key) => { values.delete(key); },
+  };
+  const options = {
+    doc,
+    locationObj: dom.window.location,
+    idb,
+    dbName,
+    storage,
+    autoSync: false,
+    now: () => FIXED_NOW,
+  };
+  await api.runSearchPage(options);
+  let select = doc.querySelector('.kk-title-search__forum-filter');
+  assert.ok(select);
+  assert.equal(select.options.length, 52);
+  assert.equal(select.value, 'all');
+  let titles = [...doc.querySelectorAll('.kk-title-search__item a')].map((link) => link.textContent);
+  assert.deepEqual(titles, ['Clover Forum Fifteen', 'Clover Forum 118']);
+
+  select.value = '118';
+  select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  titles = [...doc.querySelectorAll('.kk-title-search__item a')].map((link) => link.textContent);
+  assert.deepEqual(titles, ['Clover Forum 118']);
+  assert.equal(api.readForumFilter(storage), '118');
+
+  await api.runSearchPage(options);
+  select = doc.querySelector('.kk-title-search__forum-filter');
+  assert.equal(select.value, '118');
+  titles = [...doc.querySelectorAll('.kk-title-search__item a')].map((link) => link.textContent);
+  assert.deepEqual(titles, ['Clover Forum 118']);
+
+  select.value = '43';
+  select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  const empty = doc.querySelector('.kk-title-search__empty');
+  assert.ok(empty);
+  assert.match(empty.textContent, /in Hardcore Complete Picture Sets/);
+  assert.ok(doc.querySelector('.kk-title-search__forum-filter'), 'filter stays available when the selected forum has no matches');
+
+  select = doc.querySelector('.kk-title-search__forum-filter');
+  select.value = 'all';
+  select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  assert.equal(api.readForumFilter(storage), 'all');
+  titles = [...doc.querySelectorAll('.kk-title-search__item a')].map((link) => link.textContent);
+  assert.deepEqual(titles, ['Clover Forum Fifteen', 'Clover Forum 118']);
+  assert.equal(api.readForumFilter({ getItem: () => '999999' }), 'all');
+  assert.equal(api.normalizeForumFilter('300'), 'all');
+});
+
 test('supports the XenForo search fallback URL with a keywords parameter', async () => {
   const idb = makeIdb();
   const dbName = uniqueDbName('kk_ui_keywords');

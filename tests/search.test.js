@@ -157,6 +157,25 @@ test('relevance compares proximity before recency and first token before recency
   assert.deepEqual(results.map((result) => result.thread.id), ['2940041', '2940040']);
 });
 
+test('forumFilter restricts matches to one allowlisted public forum', () => {
+  const threads = [
+    makeThread({ id: '2940060', slug: 'clover-forum-15', title: 'Clover Set In 15', forumId: 15, lastActivityAt: FIXED_NOW - api.DAY_MS }),
+    makeThread({ id: '2940061', slug: 'clover-forum-118', title: 'Clover Set In 118', forumId: 118, lastActivityAt: FIXED_NOW - 2 * api.DAY_MS }),
+  ];
+  assert.deepEqual(
+    api.searchThreads(threads, 'clover', { now: FIXED_NOW, forumFilter: '118' }).map((result) => result.thread.id),
+    ['2940061'],
+  );
+  assert.deepEqual(
+    api.searchThreads(threads, 'clover', { now: FIXED_NOW, forumFilter: 'all' }).map((result) => result.thread.id),
+    ['2940060', '2940061'],
+  );
+  assert.deepEqual(
+    api.searchThreads(threads, 'clover', { now: FIXED_NOW, forumFilter: '300' }).map((result) => result.thread.id),
+    ['2940060', '2940061'],
+  );
+});
+
 test('excludes threads outside the 180-day activity window and non-public forums', () => {
   const threads = [
     makeThread({
