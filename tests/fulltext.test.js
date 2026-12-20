@@ -191,6 +191,29 @@ test('crawlPosts walks latest and previous pages, stops at cutoff and ignores ol
   assert.ok(calls[1].endsWith('/page-2'));
 });
 
+test('crawlPosts resume skips threads already present with posts', async () => {
+  const thread = { id: THREAD_ID, slug: THREAD_SLUG, title: 'Example Thread', forumId: 15 };
+  const previous = [{
+    ...thread,
+    posts: [{ id: '19260001', postedAt: FIXED_NOW - api.DAY_MS, text: 'Already crawled post' }],
+  }];
+  let calls = 0;
+  const result = await crawlPosts({
+    threads: [thread, { ...thread, id: '2940999', slug: 'new-thread', title: 'New Thread' }],
+    previousThreads: previous,
+    resume: true,
+    fetchFn: async (url) => { calls += 1; return { text: POSTS, url }; },
+    now: FIXED_NOW,
+    delayMs: 0,
+    sleep: async () => {},
+    allowedForums: { 15: api.PUBLIC_FORUMS[15] },
+  });
+  assert.equal(result.skippedExisting, 1);
+  assert.equal(result.threads.some((item) => item.id === THREAD_ID), true);
+  assert.equal(result.threads.some((item) => item.id === '2940999'), true);
+  assert.ok(calls >= 1);
+});
+
 test('buildPostIndex builds per-forum gzip chunks and manifest with allowlist and cutoff', () => {
   const crawl = {
     threads: [

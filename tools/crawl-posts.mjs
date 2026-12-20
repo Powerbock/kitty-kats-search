@@ -29,6 +29,7 @@ Options:
   --forum-ids <ids>              Comma-separated allowlisted forum ids
   --thread-ids <ids>             Comma-separated thread ids
   --limit <n>                    Maximum number of threads this run
+  --resume                       Skip threads already present in --output
   --max-pages-per-thread <n>     Safety limit while walking backwards (default: ${DEFAULT_MAX_PAGES})
   --delay-ms <ms>                Delay between page requests (default: ${DEFAULT_DELAY_MS})
   --socks5-file <file>           SOCKS5 file: host:port, username, password
@@ -45,6 +46,7 @@ export function parseArgs(argv) {
     forumIds: null,
     threadIds: null,
     limit: null,
+    resume: false,
     maxPagesPerThread: DEFAULT_MAX_PAGES,
     delayMs: DEFAULT_DELAY_MS,
     socks5File: null,
@@ -61,6 +63,10 @@ export function parseArgs(argv) {
     const arg = argv[index];
     if (arg === '--help' || arg === '-h') {
       options.help = true;
+      continue;
+    }
+    if (arg === '--resume') {
+      options.resume = true;
       continue;
     }
     if (!valueOptions.has(arg)) {
@@ -175,6 +181,7 @@ export async function crawlPosts({
   sleep = defaultSleep,
   allowedForums = api.PUBLIC_FORUMS,
   previousThreads = [],
+  resume = false,
   parseDocument = (html, url) => new JSDOM(html, { url }).window.document,
   onProgress = null,
 } = {}) {
@@ -187,7 +194,11 @@ export async function crawlPosts({
       merged.set(normalized.id, normalized);
     }
   }
+  const resumeIds = resume
+    ? new Set([...merged.values()].filter((thread) => thread.posts.length > 0).map((thread) => thread.id))
+    : new Set();
   const errors = [];
+  let skippedExisting = 0;
   let requests = 0;
   let pagesCrawled = 0;
   let stopped = false;
@@ -208,6 +219,10 @@ export async function crawlPosts({
     const thread = normalizeCrawlThread(rawThread, { allowedForums });
     if (!thread) {
       errors.push({ source: String(rawThread && rawThread.id), code: 'invalid-thread' });
+      continue;
+    }
+    if (resumeIds.has(thread.id)) {
+      skippedExisting += 1;
       continue;
     }
     let pageUrl = threadPageUrl(thread);
@@ -304,6 +319,7 @@ export async function crawlPosts({
     requests,
     pagesCrawled,
     crawledThreads,
+    skippedExisting,
     totalThreads: threads.length,
     stopped,
     errors,
@@ -427,6 +443,7 @@ export async function runCli(argv, {
     delayMs: options.delayMs,
     maxPagesPerThread: options.maxPagesPerThread,
     previousThreads,
+    resume: options.resume,
     sleep,
     onProgress: async (progress) => {
       if (progress.threads) {
@@ -447,7 +464,7 @@ export async function runCli(argv, {
     return 1;
   }
 
-  stdout.write(`Requests: ${result.requests}, pages: ${result.pagesCrawled}, threads: ${result.crawledThreads}/${result.totalThreads}, posts stored in total: ${result.threads.reduce((sum, thread) => sum + thread.posts.length, 0)}\n`);
+  stdout.write(`Requests: ${result.requests}, pages: ${result.pagesCrawled}, threads: ${result.crawledThreads}/${result.totalThreads} (skipped existing: ${result.skippedExisting}), posts stored in total: ${result.threads.reduce((sum, thread) => sum + thread.posts.length, 0)}\n`);
   if (result.errors.length) {
     const summary = result.errors.slice(0, 5).map((item) => `${item.source}:${item.code}`).join(', ');
     stderr.write(`Warnings: ${result.errors.length} error(s) (${summary}${result.errors.length > 5 ? ', ...' : ''})\n`);

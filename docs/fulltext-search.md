@@ -129,6 +129,23 @@ localStorage.setItem('kk_title_search.postSearchEnabled', '1');
 localStorage.setItem('kk_title_search.postIndexBase', 'https://fulltext-test.kitty-kats-title-index.pages.dev/');
 ```
 
+## Full crawl preparation (internal)
+
+The feature branch contains a resumable full-crawl path over the current public thread list:
+
+```bash
+# thread list from the title-index crawl (generated separately, never committed)
+node tools/crawl-posts.mjs \
+  --input exports/threads-all.json \
+  --output exports/posts-crawl.json \
+  --delay-ms 1000 --max-pages-per-thread 200 --resume \
+  --python /path/to/python-with-httpx
+
+node tools/build-post-index.mjs --input exports/posts-crawl.json --output-dir exports/post-index
+```
+
+`--resume` skips threads already saved with posts in the output file, so an interrupted run can continue. The crawler checkpoints after every completed thread. Crawl output, post chunks and snapshots stay in ignored `exports/` and must not be committed or published before approval.
+
 ## Implementation checklist after approval
 
 - [ ] Update `AGENTS.md` and docs with the approved scope.
