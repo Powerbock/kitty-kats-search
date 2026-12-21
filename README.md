@@ -10,6 +10,7 @@ The board's built-in search still finds older threads, but its server-side index
 - Title normalization plus token, phrase and recency ranking
 - Manual sort toggle in the results header: `Newest` (default) or `Relevance` (strict title/phrase/proximity hierarchy); the choice is saved per browser
 - Optional forum filter dropdown in the results header: `All forums` (default) or one of the 51 public forums; saved per browser
+- Opt-in full-text post search (`Post text: Off/On`, default off) with lazy per-forum chunk loading, links to exact posts, separate IndexedDB and safe text excerpts
 - Native-looking local results block on search pages, without an overlay or modal
 - Native board results stay visible and are never removed, hidden or reordered
 - Shared static index over HTTPS with CORS, plain JSON or gzip, hosted on GitHub and configured by default
@@ -195,18 +196,11 @@ Upload the generated file to your static host and configure the URL as described
 - Cloudflare rate limits apply; the script backs off and never bypasses challenges.
 - Not affiliated with or endorsed by kitty-kats.net staff.
 
-## Experimental full-text branch (not released)
+## Opt-in full-text post search
 
-Branch `feature/fulltext-search` contains an opt-in prototype for post-text search, prepared for internal testing while the board administration decides whether post-content indexing is permitted. It is **not** part of `main`, not released, and must not be shipped before explicit approval. See [docs/fulltext-search.md](docs/fulltext-search.md).
+The board administration approved indexing public post text for the opt-in full-text search. It is off by default and can be enabled with the "Post text" toggle in the local results header (or `localStorage['kk_title_search.postSearchEnabled'] = '1'`). Only public forum posts within the 180-day window are included; images, attachments, avatars, signatures, quotes and private/login-only areas are not indexed. The title index remains independent and always available as a fallback.
 
-Internal test flags (browser localStorage on kitty-kats.net):
-
-```js
-localStorage.setItem('kk_title_search.postSearchEnabled', '1');
-localStorage.setItem('kk_title_search.postIndexBase', 'https://fulltext-test.kitty-kats-title-index.pages.dev/');
-```
-
-The test chunks are built with `npm run crawl:posts` and `npm run build:post-index` and deployed only to a non-production Pages preview branch. The samples contain only the three test threads used for internal validation.
+Post index chunks are published alongside the title index under `https://kitty-kats-title-index.pages.dev/` (manifest `kk-post-manifest.json`, chunks `kk-post-index-<forumId>*.json.gz`). Chunks are loaded lazily for the selected forum and cached in the separate `kk_post_search` IndexedDB. Large forums are split into thread-batch chunks below 40 MB JSON. See [docs/fulltext-search.md](docs/fulltext-search.md) for the crawler/builder commands and format details.
 
 ## Development
 

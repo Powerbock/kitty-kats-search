@@ -13,6 +13,8 @@ if (!api) {
 
 class CliError extends Error {}
 
+const DEFAULT_MAX_CHUNK_JSON_BYTES = 40 * 1024 * 1024;
+
 const USAGE = `Usage:
   node tools/build-post-index.mjs --input <posts-crawl.json> [options]
 
@@ -22,6 +24,7 @@ Requires explicit forum administration approval before any public release.
 Options:
   --input <file>        Post crawl export (default: exports/posts-crawl.json)
   --output-dir <dir>    Output directory (default: exports/post-index)
+  --max-chunk-bytes <n> Split large forums into thread batches below this JSON size (default: ${DEFAULT_MAX_CHUNK_JSON_BYTES})
   --now <date>          Override build time (ISO date)
   --help                Show this help
 `;
@@ -30,6 +33,7 @@ export function parseArgs(argv) {
   const options = {
     input: path.join('exports', 'posts-crawl.json'),
     outputDir: path.join('exports', 'post-index'),
+    maxChunkBytes: DEFAULT_MAX_CHUNK_JSON_BYTES,
     now: new Date(),
     help: false,
   };
@@ -37,7 +41,7 @@ export function parseArgs(argv) {
     const arg = argv[index];
     if (arg === '--help' || arg === '-h') {
       options.help = true;
-    } else if (arg === '--input' || arg === '--output-dir' || arg === '--now') {
+    } else if (arg === '--input' || arg === '--output-dir' || arg === '--max-chunk-bytes' || arg === '--now') {
       const value = argv[index + 1];
       if (!value || value.startsWith('--')) {
         throw new CliError(`Missing value for ${arg}`);
@@ -47,6 +51,12 @@ export function parseArgs(argv) {
         options.input = value;
       } else if (arg === '--output-dir') {
         options.outputDir = value;
+      } else if (arg === '--max-chunk-bytes') {
+        const bytes = Number(value);
+        if (!Number.isInteger(bytes) || bytes < 256) {
+          throw new CliError(`Invalid --max-chunk-bytes value: ${value}`);
+        }
+        options.maxChunkBytes = bytes;
       } else {
         const parsed = new Date(value);
         if (!Number.isFinite(parsed.getTime())) {
@@ -65,7 +75,7 @@ function cleanText(value) {
   return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, api.POST_MAX_TEXT_LENGTH || 50000);
 }
 
-export function buildPostIndex(payload, { now = new Date(), allowedForums = api.PUBLIC_FORUMS } = {}) {
+export function buildPostIndex(payload, { now = new Date(), allowedForums = api.PUBLIC_FORUMS, maxChunkJsonBytes = DEFAULT_MAX_CHUNK_JSON_BYTES } = {}) {
   const rawThreads = Array.isArray(payload) ? payload : payload && payload.threads;
   if (!Array.isArray(rawThreads)) {
     throw new CliError('Input must contain a threads array');
@@ -127,25 +137,55 @@ export function buildPostIndex(payload, { now = new Date(), allowedForums = api.
   const manifestChunks = [];
   for (const forumId of [...byForum.keys()].sort((a, b) => a - b)) {
     const threads = byForum.get(forumId).sort((left, right) => Number(left.id) - Number(right.id));
-    const file = `kk-post-index-${forumId}.json.gz`;
-    const forumPayload = {
+    const headerSize = Buffer.byteLength(JSON.stringify({
       format: api.POST_INDEX_FORMAT,
       version: api.POST_INDEX_VERSION,
       generatedAt,
       windowDays: api.WINDOW_DAYS,
       forumId,
-      threads,
-    };
-    const json = JSON.stringify(forumPayload);
-    chunks.push({
-      forumId,
-      file,
-      json,
-      gzip: gzipSync(Buffer.from(json, 'utf8'), { level: 9 }),
-      threadCount: threads.length,
-      postCount: threads.reduce((sum, thread) => sum + thread.posts.length, 0),
-    });
-    manifestChunks.push({ forumId, file });
+      threads: [],
+    }));
+    const parts = [];
+    let batch = [];
+    let batchBytes = headerSize;
+    for (const thread of threads) {
+      const entryBytes = Buffer.byteLength(JSON.stringify(thread)) + 1;
+      if (batch.length && batchBytes + entryBytes > maxChunkJsonBytes) {
+        parts.push(batch);
+        batch = [];
+        batchBytes = headerSize;
+      }
+      batch.push(thread);
+      batchBytes += entryBytes;
+    }
+    if (batch.length) {
+      parts.push(batch);
+    }
+    for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
+      const partThreads = parts[partIndex];
+      const file = parts.length === 1
+        ? `kk-post-index-${forumId}.json.gz`
+        : `kk-post-index-${forumId}-part-${partIndex + 1}.json.gz`;
+      const forumPayload = {
+        format: api.POST_INDEX_FORMAT,
+        version: api.POST_INDEX_VERSION,
+        generatedAt,
+        windowDays: api.WINDOW_DAYS,
+        forumId,
+        threads: partThreads,
+      };
+      const json = JSON.stringify(forumPayload);
+      const postCount = partThreads.reduce((sum, thread) => sum + thread.posts.length, 0);
+      chunks.push({
+        forumId,
+        file,
+        json,
+        gzip: gzipSync(Buffer.from(json, 'utf8'), { level: 9 }),
+        threadCount: partThreads.length,
+        postCount,
+      });
+      manifestChunks.push({ forumId, file, threadCount: partThreads.length, postCount });
+    }
   }
   const manifest = {
     format: api.POST_MANIFEST_FORMAT,
@@ -178,7 +218,7 @@ export async function runCli(argv, { stdout = process.stdout, stderr = process.s
   }
   let built;
   try {
-    built = buildPostIndex(payload, { now: options.now });
+    built = buildPostIndex(payload, { now: options.now, maxChunkJsonBytes: options.maxChunkBytes });
   } catch (error) {
     stderr.write(`${error.message}\n`);
     return 1;

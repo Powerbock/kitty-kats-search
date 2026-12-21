@@ -191,6 +191,70 @@ test('crawlPosts walks latest and previous pages, stops at cutoff and ignores ol
   assert.ok(calls[1].endsWith('/page-2'));
 });
 
+test('buildPostIndex splits large forums into thread-batch chunks and sync loads all parts', async () => {
+  const crawl = {
+    threads: [
+      { id: '2940301', slug: 'part-one', title: 'Part One Thread', forumId: 15, posts: [{ id: '19263001', postedAt: FIXED_NOW - api.DAY_MS, text: 'First batch post with a long searchable phrase alpha beta gamma.' }] },
+      { id: '2940302', slug: 'part-two', title: 'Part Two Thread', forumId: 15, posts: [{ id: '19263002', postedAt: FIXED_NOW - api.DAY_MS, text: 'Second batch post with another long searchable phrase delta epsilon zeta.' }] },
+      { id: '2940303', slug: 'part-three', title: 'Part Three Thread', forumId: 15, posts: [{ id: '19263003', postedAt: FIXED_NOW - api.DAY_MS, text: 'Third batch post with more searchable words eta theta iota.' }] },
+    ],
+  };
+  const built = buildPostIndex(crawl, { now: FIXED_NOW, maxChunkJsonBytes: 300 });
+  assert.equal(built.chunks.length > 1, true);
+  assert.equal(built.manifest.chunks.length, built.chunks.length);
+  assert.equal(built.chunks.every((chunk) => chunk.forumId === 15), true);
+  assert.equal(built.chunks.some((chunk) => /part-1\.json\.gz$/.test(chunk.file)), true);
+  assert.equal(built.manifest.chunks.every((chunk) => chunk.threadCount > 0 && chunk.postCount > 0), true);
+
+  const manifest = built.manifest;
+  const byFile = new Map(built.chunks.map((chunk) => [chunk.file, chunk.gzip]));
+  const idb = new IDBFactory();
+  const db = await api.openPostDatabase(idb);
+  const fetchImpl = async (url) => {
+    if (url.endsWith('kk-post-manifest.json')) {
+      return jsonResponse(manifest);
+    }
+    const file = url.split('/').pop();
+    const bytes = byFile.get(file);
+    return bytes ? binaryResponse(bytes) : { ok: false, status: 404, async arrayBuffer() { return new ArrayBuffer(0); } };
+  };
+  const result = await api.syncPostIndex(db, { baseUrl: 'https://test.example/', fetchImpl, now: FIXED_NOW, forumFilter: '15' });
+  assert.equal(result.status, 'imported');
+  assert.equal(result.loadedChunks, built.chunks.length);
+  const threads = (await api.getAllPostThreads(db)).map((row) => row.thread);
+  assert.equal(threads.length, 3);
+  const matches = api.searchPostThreads(threads, 'delta epsilon zeta', { now: FIXED_NOW, forumFilter: '15' });
+  assert.equal(matches.length, 1);
+  const cached = await api.syncPostIndex(db, { baseUrl: 'https://test.example/', fetchImpl: async (url) => { if (url.endsWith('kk-post-manifest.json')) return jsonResponse(manifest); throw new Error('should use cache'); }, now: FIXED_NOW, forumFilter: '15' });
+  assert.equal(cached.status, 'imported');
+  assert.equal(cached.skippedCached, built.chunks.length);
+  db.close();
+});
+
+test('syncPostIndex with a forum filter only loads chunks for that forum', async () => {
+  const payload15 = { format: api.POST_INDEX_FORMAT, version: api.POST_INDEX_VERSION, generatedAt: new Date(FIXED_NOW).toISOString(), windowDays: 180, forumId: 15, threads: [{ id: '2940310', slug: 'fifteen', title: 'Fifteen Thread', posts: [{ id: '19263100', postedAt: FIXED_NOW - api.DAY_MS, text: 'Only forum fifteen text word.' }] }] };
+  const payload27 = { ...payload15, forumId: 27, threads: [{ id: '2940311', slug: 'twentyseven', title: 'Twentyseven Thread', posts: [{ id: '19263101', postedAt: FIXED_NOW - api.DAY_MS, text: 'Only forum twentyseven text word.' }] }] };
+  const gz15 = gzipSync(Buffer.from(JSON.stringify(payload15), 'utf8'));
+  const gz27 = gzipSync(Buffer.from(JSON.stringify(payload27), 'utf8'));
+  const manifest = { format: api.POST_MANIFEST_FORMAT, version: api.POST_MANIFEST_VERSION, generatedAt: new Date(FIXED_NOW).toISOString(), windowDays: 180, chunks: [{ forumId: 15, file: 'kk-post-index-15.json.gz' }, { forumId: 27, file: 'kk-post-index-27.json.gz' }] };
+  const fetched = [];
+  const fetchImpl = async (url) => {
+    fetched.push(url);
+    if (url.endsWith('kk-post-manifest.json')) return jsonResponse(manifest);
+    if (url.endsWith('kk-post-index-15.json.gz')) return binaryResponse(gz15);
+    if (url.endsWith('kk-post-index-27.json.gz')) return binaryResponse(gz27);
+    return { ok: false, status: 404, async arrayBuffer() { return new ArrayBuffer(0); } };
+  };
+  const db = await api.openPostDatabase(new IDBFactory());
+  const result = await api.syncPostIndex(db, { baseUrl: 'https://test.example/', fetchImpl, now: FIXED_NOW, forumFilter: '27' });
+  assert.equal(result.loadedChunks, 1);
+  assert.equal(fetched.some((url) => url.includes('kk-post-index-15')), false);
+  const threads = (await api.getAllPostThreads(db)).map((row) => row.thread);
+  assert.deepEqual(threads.map((thread) => thread.forumId), [27]);
+  db.close();
+});
+
+
 test('crawlPosts resume skips threads already present with posts', async () => {
   const thread = { id: THREAD_ID, slug: THREAD_SLUG, title: 'Example Thread', forumId: 15 };
   const previous = [{
@@ -303,4 +367,75 @@ test('injects a separate post matches block when post search is enabled', async 
   assert.ok(link);
   assert.match(link.getAttribute('href'), /\/threads\/example-thread\.2940000\/post-19260001$/);
   assert.equal(doc.querySelectorAll('.modal, .overlay, [role="dialog"]').length, 0);
+});
+
+
+test('opt-in post search toggle starts off, enables post search on click and persists', async () => {
+  const payload = {
+    format: api.POST_INDEX_FORMAT,
+    version: api.POST_INDEX_VERSION,
+    generatedAt: new Date(FIXED_NOW).toISOString(),
+    windowDays: 180,
+    forumId: 15,
+    threads: [{
+      id: THREAD_ID,
+      slug: THREAD_SLUG,
+      title: 'Example Thread',
+      posts: [{ id: '19260001', postedAt: FIXED_NOW - api.DAY_MS, text: 'Non public indexing hidden searchable phrase in body.' }],
+    }],
+  };
+  const chunkGz = gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
+  const manifest = {
+    format: api.POST_MANIFEST_FORMAT,
+    version: api.POST_MANIFEST_VERSION,
+    generatedAt: new Date(FIXED_NOW).toISOString(),
+    windowDays: 180,
+    chunks: [{ forumId: 15, file: 'kk-post-index-15.json.gz' }],
+  };
+  const values = new Map();
+  const storage = {
+    getItem: (key) => (values.has(key) ? values.get(key) : null),
+    setItem: (key, value) => { values.set(key, String(value)); },
+    removeItem: (key) => { values.delete(key); },
+  };
+  const dom = new JSDOM(fixture('search-page.html'), { url: 'https://kitty-kats.net/search/?q=hidden+searchable+phrase' });
+  const doc = dom.window.document;
+  const idb = new IDBFactory();
+  await api.runSearchPage({
+    doc,
+    locationObj: dom.window.location,
+    idb,
+    dbName: 'kk_ui_post_toggle',
+    storage,
+    autoSync: false,
+    now: () => FIXED_NOW,
+    postIndexBase: 'https://test.example/',
+    fetchImpl: async (url) => (url.endsWith('kk-post-manifest.json') ? jsonResponse(manifest) : binaryResponse(chunkGz)),
+  });
+  assert.equal(doc.getElementById(api.POST_RESULTS_ID), null);
+  const toggle = doc.querySelector('[data-post-search]');
+  assert.ok(toggle);
+  assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+  assert.match(toggle.textContent, /Post text: Off/);
+  toggle.click();
+  const block = await new Promise((resolve, reject) => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      const current = doc.getElementById(api.POST_RESULTS_ID);
+      if (current && /Local post matches \(1\)/.test(current.textContent)) {
+        clearInterval(timer);
+        resolve(current);
+      } else if (Date.now() - started > 1500) {
+        clearInterval(timer);
+        reject(new Error('Post search did not render after opt-in'));
+      }
+    }, 10);
+  });
+  assert.ok(block);
+  assert.equal(api.readPostSearchEnabled(storage), true);
+  assert.equal(doc.querySelector('[data-post-search]').getAttribute('aria-pressed'), 'true');
+  assert.match(block.textContent, /hidden searchable phrase/i);
+  doc.querySelector('[data-post-search]').click();
+  assert.equal(api.readPostSearchEnabled(storage), false);
+  assert.equal(doc.getElementById(api.POST_RESULTS_ID), null);
 });

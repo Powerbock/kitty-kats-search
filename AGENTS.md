@@ -1,12 +1,11 @@
 # AGENTS.md – Kitty-Kats Title Search
 
-> **Experimental branch notice (`feature/fulltext-search`):** This branch prepares
-> optional post-content search for internal testing only. Post text may be
-> collected locally and tested here, but nothing from this branch may be merged
-> into `main`, deployed to the production Cloudflare Pages URL, or released to
-> users until the board administration explicitly approves post-content indexing.
-> `main` remains strictly title-only. Do not commit generated post snapshots or
-> crawled post text.
+> **Board administration approval:** Public post-content indexing for the opt-in
+> full-text search has been approved. Post text may be indexed only for public
+> forums, only within the 180-day window, and only with the existing limits:
+> no images, attachments, avatars, signatures or private/login-only content.
+> The post search stays opt-in (off by default). Never commit crawled post text,
+> post chunks or index snapshots.
 
 ## Purpose
 
@@ -25,13 +24,14 @@ This repository contains a public userscript that restores title search for rece
 ## Required behavior
 
 - Index window: 180 days by thread activity (`lastActivityAt`), relative to the current time.
-- Coverage: the 51 public forums from the public forum index via `PUBLIC_FORUMS`. "The Twilight Zone" (forum id 300, Members Only) and any forum not on the allowlist are excluded everywhere. Unknown/login-only forums are never indexed.
-- Thread metadata only: `id`, `slug`, `title`, `prefix`, `author`, `startedAt`, `lastActivityAt`, `forumId`, `forumLabel`. URLs are derived and validated.
+- Coverage: the 51 public forums from the public forum index via `PUBLIC_FORUMS`.
+- Opt-in post full-text search: public post text only (no images, attachments, avatars or signatures), public forums, 180-day window, enabled by manual toggle or `localStorage['kk_title_search.postSearchEnabled']` (default off). Post index chunks are loaded lazily per selected forum from `POST_INDEX_BASE_URL` (override `localStorage['kk_title_search.postIndexBase']`) into the separate IndexedDB `kk_post_search`, validated against allowlist/window/limits, and cached per chunk. Title search remains independent and always available. "The Twilight Zone" (forum id 300, Members Only) and any forum not on the allowlist are excluded everywhere. Unknown/login-only forums are never indexed.
+- Thread metadata only for the title index: `id`, `slug`, `title`, `prefix`, `author`, `startedAt`, `lastActivityAt`, `forumId`, `forumLabel`. URLs are derived and validated. Post content is stored only in the opt-in post index with public text, post id and timestamp.
 - Older threads: leave native board results visible and usable; do not remove, hide or reorder them.
 - UI: local results are injected directly into the normal search page as a native-looking `section.block`, below the search form and above native result blocks. No modal or overlay. The block header contains a manual sort toggle (`Newest` default, `Relevance` alternative) with `aria-pressed`, plus a forum filter dropdown (`All forums` default plus the 51 public forums). Choices are stored in `localStorage['kk_title_search.sortMode']` and `localStorage['kk_title_search.forumFilter']` and survive AJAX DOM replacement and reloads. Invalid/unavailable storage falls back to `Newest` / `all`. The forum filter stays usable when the selected forum has no matches and the empty state names that forum.
 - Search form integration must work both for URL queries (`/search/?q=...`) and for native form submissions. XenForo can answer a form submission with a no-results message while leaving the URL at `/search/` without a `q` parameter; local results must still appear. The `/search/search?keywords=...` fallback URL is supported as well.
 - Browsers: Chrome and Firefox via Tampermonkey/Violentmonkey. Standard web APIs only; no Chrome-only APIs.
-- Userscript metadata must stay at the current release version (`1.0.6`), with `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes`, `@grant none` and `@downloadURL`/`@updateURL` pointing to the raw `main` userscript.
+- Userscript metadata must stay at the current release version (`1.1.0`), with `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes`, `@grant none` and `@downloadURL`/`@updateURL` pointing to the raw `main` userscript.
 - Regression case: search `stefani undercover angel` must find thread `2938029` with URL:
   `https://kitty-kats.net/threads/stefani-undercover-angel-2-79-pictures-hi-res-16-dec-2026.2938029/`
 
@@ -93,8 +93,8 @@ This repository contains a public userscript that restores title search for rece
 - `tools/crawl-index.mjs` – maintainer RSS crawler for the public crawl export
 - `tools/crawl-html.mjs` – maintainer HTML 180-day backfill crawler
 - `tools/socks_fetch.py` – optional SOCKS5 fetch helper for the HTML crawler
-- `tools/crawl-posts.mjs` – internal-only post crawler (experimental branch)
-- `tools/build-post-index.mjs` – internal-only post chunk builder (experimental branch)
+- `tools/crawl-posts.mjs` – resumable public post crawler for the opt-in post index
+- `tools/build-post-index.mjs` – post chunk builder with per-forum thread-batch splitting
 - `tools/deploy-pages.sh` – Cloudflare Pages deploy helper using environment credentials
 - `tools/build-index.mjs` – shared-index build/export CLI
 - `docs/index-format.md` – shared index schema and hosting notes

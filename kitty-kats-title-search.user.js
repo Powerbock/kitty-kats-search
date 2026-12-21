@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kitty-Kats Title Search
 // @namespace    https://github.com/Powerbock/kitty-kats-search
-// @version      1.0.6
+// @version      1.1.0
 // @description  Adds a local 180-day thread title index to kitty-kats.net search.
 // @author       Powerbock
 // @match        https://kitty-kats.net/*
@@ -31,6 +31,7 @@
   const FORUM_FILTER_STORAGE_KEY = 'kk_title_search.forumFilter';
   const POST_SEARCH_ENABLED_STORAGE_KEY = 'kk_title_search.postSearchEnabled';
   const POST_INDEX_BASE_STORAGE_KEY = 'kk_title_search.postIndexBase';
+  const POST_INDEX_BASE_URL = 'https://kitty-kats-title-index.pages.dev/';
   const POST_DB_NAME = 'kk_post_search';
   const POST_DB_VERSION = 1;
   const POST_INDEX_FORMAT = 'kk-post-index';
@@ -1446,7 +1447,7 @@
     (doc.head || doc.documentElement).appendChild(style);
   }
 
-  function buildResultsBlock(doc, { query, matches, total, totalThreads, status, limit, sortMode = DEFAULT_SORT_MODE, onSortChange = null, forumFilter = DEFAULT_FORUM_FILTER, onForumFilterChange = null }) {
+  function buildResultsBlock(doc, { query, matches, total, totalThreads, status, limit, sortMode = DEFAULT_SORT_MODE, onSortChange = null, forumFilter = DEFAULT_FORUM_FILTER, onForumFilterChange = null, postSearchEnabled = false, onPostSearchChange = null }) {
     const section = doc.createElement('section');
     section.id = RESULTS_ID;
     section.className = 'block kk-title-search';
@@ -1467,6 +1468,20 @@
 
     const controls = doc.createElement('span');
     controls.className = 'kk-title-search__controls';
+
+    if (typeof onPostSearchChange === 'function') {
+      const postButton = doc.createElement('button');
+      postButton.type = 'button';
+      postButton.className = `kk-title-search__sort-button kk-title-search__post-toggle${postSearchEnabled ? ' is-active' : ''}`;
+      postButton.setAttribute('data-post-search', postSearchEnabled ? 'on' : 'off');
+      postButton.setAttribute('aria-pressed', String(Boolean(postSearchEnabled)));
+      postButton.setAttribute('aria-label', 'Search public post text (opt-in)');
+      postButton.textContent = postSearchEnabled ? 'Post text: On' : 'Post text: Off';
+      postButton.addEventListener('click', () => {
+        onPostSearchChange(!postSearchEnabled);
+      });
+      controls.appendChild(postButton);
+    }
 
     if (totalThreads > 0 && typeof onForumFilterChange === 'function') {
       const filterControl = doc.createElement('span');
@@ -1607,6 +1622,8 @@
     onSortChange = null,
     forumFilter = DEFAULT_FORUM_FILTER,
     onForumFilterChange = null,
+    postSearchEnabled = false,
+    onPostSearchChange = null,
   }) {
     const existing = doc.getElementById(RESULTS_ID);
     if (existing) {
@@ -1625,6 +1642,8 @@
       onSortChange,
       forumFilter,
       onForumFilterChange,
+      postSearchEnabled,
+      onPostSearchChange,
     });
     const point = findInsertionPoint(doc);
     if (!point) {
@@ -1647,18 +1666,21 @@
       return null;
     }
     const chunks = [];
-    const seen = new Set();
+    const seenFiles = new Set();
     for (const raw of payload.chunks) {
       const forumId = Number(raw && raw.forumId);
       const file = raw && typeof raw.file === 'string' ? raw.file.trim() : '';
-      if (!Number.isInteger(forumId) || !hasOwn(allowedForums, String(forumId)) || seen.has(forumId)) {
+      if (!Number.isInteger(forumId) || !hasOwn(allowedForums, String(forumId))) {
         continue;
       }
-      if (!file || file.includes('/') || file.includes('\\') || file.includes('..') || !file.endsWith('.json.gz')) {
+      if (!file || file.includes('/') || file.includes('\\') || file.includes('..') || !file.endsWith('.json.gz') || seenFiles.has(file)) {
         continue;
       }
-      seen.add(forumId);
+      seenFiles.add(file);
       chunks.push({ forumId, file });
+    }
+    if (!chunks.length) {
+      return null;
     }
     return { generatedAt: new Date(payload.generatedAt).toISOString(), chunks };
   }
@@ -1853,6 +1875,9 @@
       candidate = '';
     }
     if (!candidate) {
+      candidate = POST_INDEX_BASE_URL;
+    }
+    if (!candidate) {
       return '';
     }
     try {
@@ -1899,20 +1924,22 @@
     return Array.isArray(records) ? records : [];
   }
 
-  async function replaceForumPosts(db, forumId, threads) {
+  async function replaceForumPosts(db, forumId, threads, chunkFile = null) {
     const transaction = db.transaction('postThreads', 'readwrite');
     const done = transactionDone(transaction);
     const store = transaction.objectStore('postThreads');
     const index = store.index('forumId');
     await new Promise((resolve, reject) => {
-      const cursorRequest = index.openKeyCursor();
+      const cursorRequest = index.openCursor();
       cursorRequest.onsuccess = () => {
         const cursor = cursorRequest.result;
         if (!cursor) {
           resolve();
           return;
         }
-        if (String(cursor.key) === String(forumId)) {
+        const row = cursor.value || {};
+        if (String(row.forumId) === String(forumId)
+          && (chunkFile === null || row.chunkFile === chunkFile)) {
           store.delete(cursor.primaryKey);
         }
         cursor.continue();
@@ -1920,7 +1947,7 @@
       cursorRequest.onerror = () => reject(cursorRequest.error || new Error('Post cursor failed'));
     });
     for (const thread of threads) {
-      store.put({ threadId: thread.id, forumId, thread });
+      store.put({ threadId: thread.id, forumId, chunkFile, thread });
     }
     await done;
   }
@@ -1930,6 +1957,7 @@
     fetchImpl = null,
     now = Date.now(),
     allowedForums = PUBLIC_FORUMS,
+    forumFilter = DEFAULT_FORUM_FILTER,
     onProgress = null,
   } = {}) {
     if (!baseUrl) {
@@ -1968,10 +1996,32 @@
     if (!manifest) {
       return { status: 'error', error: 'invalid-manifest', loadedForums: 0 };
     }
-    let loadedForums = 0;
+    const selectedFilter = normalizeForumFilter(forumFilter, allowedForums);
+    const selectedChunks = selectedFilter === DEFAULT_FORUM_FILTER
+      ? manifest.chunks
+      : manifest.chunks.filter((chunk) => String(chunk.forumId) === selectedFilter);
+    if (!selectedChunks.length) {
+      return { status: 'error', error: 'no-chunks', loadedForums: 0 };
+    }
+    let loadedChunks = 0;
+    let skippedCached = 0;
     let postCount = 0;
     let threadCount = 0;
-    for (const chunk of manifest.chunks) {
+    const loadedForumIds = new Set();
+    for (const chunk of selectedChunks) {
+      const cacheKey = `postChunk:${chunk.file}`;
+      try {
+        const cached = await getMeta(db, cacheKey, null);
+        if (cached && cached.baseUrl === baseUrl && cached.generatedAt === manifest.generatedAt) {
+          skippedCached += 1;
+          loadedForumIds.add(chunk.forumId);
+          threadCount += Number(cached.threadCount) || 0;
+          postCount += Number(cached.postCount) || 0;
+          continue;
+        }
+      } catch {
+        // Ignore cache read errors and fetch the chunk.
+      }
       try {
         const chunkUrl = new URL(chunk.file, baseUrl).href;
         const chunkResponse = await fetchImpl(chunkUrl, {
@@ -1989,27 +2039,40 @@
         if (!validated || validated.forumId !== chunk.forumId) {
           continue;
         }
-        await replaceForumPosts(db, validated.forumId, validated.threads);
-        loadedForums += 1;
-        threadCount += validated.threads.length;
-        postCount += validated.threads.reduce((sum, thread) => sum + thread.posts.length, 0);
+        await replaceForumPosts(db, validated.forumId, validated.threads, chunk.file);
+        const chunkThreads = validated.threads.length;
+        const chunkPosts = validated.threads.reduce((sum, thread) => sum + thread.posts.length, 0);
+        await setMeta(db, cacheKey, {
+          baseUrl,
+          generatedAt: manifest.generatedAt,
+          forumId: chunk.forumId,
+          threadCount: chunkThreads,
+          postCount: chunkPosts,
+        });
+        loadedChunks += 1;
+        loadedForumIds.add(chunk.forumId);
+        threadCount += chunkThreads;
+        postCount += chunkPosts;
         if (typeof onProgress === 'function') {
           try {
-            await onProgress({ loadedForums, threadCount, postCount });
+            await onProgress({ loadedChunks, threadCount, postCount });
           } catch {
             // Progress errors must not abort the import.
           }
         }
       } catch {
-        // Skip a broken chunk; keep other forums and the title index working.
+        // Skip a broken chunk; keep other chunks and the title index working.
       }
     }
+    const loadedForums = loadedForumIds.size;
     return {
-      status: loadedForums > 0 ? 'imported' : 'error',
+      status: (loadedChunks + skippedCached) > 0 ? 'imported' : 'error',
       loadedForums,
+      loadedChunks,
+      skippedCached,
       threadCount,
       postCount,
-      error: loadedForums > 0 ? null : 'no-chunks',
+      error: (loadedChunks + skippedCached) > 0 ? null : 'no-chunks',
     };
   }
 
@@ -2409,7 +2472,7 @@
         forumScan: { status: 'skipped' },
       };
       const getThreads = () => getAllThreads(db);
-      const postEnabled = postSearchEnabled !== undefined
+      let postEnabled = postSearchEnabled !== undefined
         ? Boolean(postSearchEnabled)
         : readPostSearchEnabled(storage);
       const postBaseUrl = postIndexBase !== undefined
@@ -2438,6 +2501,8 @@
           onSortChange: handleSortChange,
           forumFilter,
           onForumFilterChange: handleForumFilterChange,
+          postSearchEnabled: postEnabled,
+          onPostSearchChange: handlePostSearchChange,
         });
         if (!postActive()) {
           const existingPost = doc.getElementById(POST_RESULTS_ID);
@@ -2447,7 +2512,9 @@
         } else {
           const totalPosts = postThreads.reduce((sum, thread) => sum + (Array.isArray(thread.posts) ? thread.posts.length : 0), 0);
           const parts = [`Post index: ${formatCount(totalPosts)} posts in ${formatCount(postThreads.length)} threads.`];
-          if (postSync.status === 'imported') {
+          if (postSync.status === 'loading') {
+            parts.push('Loading post index...');
+          } else if (postSync.status === 'imported') {
             parts.push('Post index updated.');
           } else if (postSync.status === 'cached') {
             parts.push('Post index unavailable; showing saved local post data.');
@@ -2468,6 +2535,41 @@
         }
         return titleUi;
       };
+      async function loadPostData(filter) {
+        if (!postActive()) {
+          return;
+        }
+        postSync.status = 'loading';
+        rerender();
+        try {
+          if (!postDb) {
+            postDb = await openPostDatabase(idb);
+          }
+          const postResult = await syncPostIndex(postDb, {
+            baseUrl: postBaseUrl,
+            fetchImpl,
+            now: now(),
+            allowedForums: PUBLIC_FORUMS,
+            forumFilter: filter,
+          });
+          const rows = await getAllPostThreads(postDb);
+          const currentFilter = normalizeForumFilter(forumFilter);
+          postThreads = rows
+            .map((row) => row.thread)
+            .filter((thread) => thread && (currentFilter === DEFAULT_FORUM_FILTER || String(thread.forumId) === currentFilter));
+          postSync.loadedForums = postResult.loadedForums || 0;
+          postSync.threadCount = postResult.threadCount || 0;
+          postSync.postCount = postResult.postCount || 0;
+          postSync.error = postResult.error || null;
+          postSync.status = postResult.status === 'imported'
+            ? 'imported'
+            : (postThreads.length ? 'cached' : 'error');
+        } catch {
+          postSync.status = 'error';
+          postSync.error = 'unexpected';
+        }
+        rerender();
+      }
       const handleSortChange = (nextMode) => {
         const normalized = normalizeSortMode(nextMode);
         if (normalized === sortMode) {
@@ -2485,6 +2587,25 @@
         forumFilter = normalized;
         saveForumFilter(storage, forumFilter);
         rerender();
+        if (postActive()) {
+          Promise.resolve(loadPostData(forumFilter)).catch(() => {});
+        }
+      };
+      const handlePostSearchChange = (nextEnabled) => {
+        const enabled = Boolean(nextEnabled);
+        if (enabled === postEnabled) {
+          return;
+        }
+        postEnabled = enabled;
+        writePostSearchEnabled(storage, postEnabled);
+        if (!enabled) {
+          postSync.status = 'skipped';
+          rerender();
+          return;
+        }
+        postSync.status = 'loading';
+        rerender();
+        Promise.resolve(loadPostData(forumFilter)).catch(() => {});
       };
 
       disconnectResultsObserver(doc);
@@ -2493,26 +2614,7 @@
       watchLocalResults(doc, () => rerender());
 
       if (postActive()) {
-        try {
-          postDb = await openPostDatabase(idb);
-          const postResult = await syncPostIndex(postDb, {
-            baseUrl: postBaseUrl,
-            fetchImpl,
-            now: now(),
-            allowedForums: PUBLIC_FORUMS,
-          });
-          postThreads = (await getAllPostThreads(postDb)).map((row) => row.thread).filter(Boolean);
-          postSync.loadedForums = postResult.loadedForums || 0;
-          postSync.threadCount = postResult.threadCount || 0;
-          postSync.postCount = postResult.postCount || 0;
-          postSync.error = postResult.error || null;
-          postSync.status = postResult.status === 'imported'
-            ? 'imported'
-            : (postThreads.length ? 'cached' : 'error');
-        } catch {
-          postSync.status = 'error';
-          postSync.error = 'unexpected';
-        }
+        await loadPostData(forumFilter);
         ui = rerender();
       }
 

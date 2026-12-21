@@ -1,6 +1,6 @@
 # Full-text post search – preparation plan (not implemented)
 
-Status: **internal prototype on branch `feature/fulltext-search`**. The title-only production site remains unchanged. Public release still requires explicit approval from the board administration. The current project rules in `AGENTS.md` allow
+Status: **approved by the board administration and implemented (opt-in)**. The post search remains disabled by default; the title-only index works as fallback. The current project rules in `AGENTS.md` allow
 thread titles and public metadata only. Post content must not be crawled,
 stored or indexed until the forum administration has explicitly approved it.
 The request for approval is with the board administration.
