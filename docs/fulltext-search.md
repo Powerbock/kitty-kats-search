@@ -114,13 +114,14 @@ post-content snapshot to avoid bloating the title index:
 
 ## Internal prototype status
 
-Implemented and tested on the local feature branch (not merged to `main`, not released):
+Implemented, approved and released as an opt-in feature:
 
 - `tools/crawl-posts.mjs` (public thread pages, text only, backwards page walk, checkpoint, optional SOCKS5) and `tools/build-post-index.mjs` (per-forum `kk-post-index-<id>.json.gz` + manifest)
 - Parser/validator/search/import functions in the userscript and a separate `kk_post_search` IndexedDB
 - Opt-in UI block "Local post matches" with forum filter, sort toggle, safe excerpt and link to the exact post (`/threads/<slug>.<id>/post-<postId>`)
 - Internal test sample: 3 threads / 13 posts in forum chunks 15 and 27, deployed only as Cloudflare Pages preview branch `fulltext-test` (`https://fulltext-test.kitty-kats-title-index.pages.dev/`)
 - Tests: all Node unit/runtime tests pass; live preview import tested in Node
+- The initial production post index covers ~6.8k threads / 300k posts across 42 forums (42 per-forum chunks, ~17 MB gzip total). Remaining threads are added incrementally as crawl rounds complete; title search always works independently.
 
 Browser test activation (local only, via DevTools console):
 

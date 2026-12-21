@@ -200,7 +200,7 @@ Upload the generated file to your static host and configure the URL as described
 
 The board administration approved indexing public post text for the opt-in full-text search. It is off by default and can be enabled with the "Post text" toggle in the local results header (or `localStorage['kk_title_search.postSearchEnabled'] = '1'`). Only public forum posts within the 180-day window are included; images, attachments, avatars, signatures, quotes and private/login-only areas are not indexed. The title index remains independent and always available as a fallback.
 
-Post index chunks are published alongside the title index under `https://kitty-kats-title-index.pages.dev/` (manifest `kk-post-manifest.json`, chunks `kk-post-index-<forumId>*.json.gz`). Chunks are loaded lazily for the selected forum and cached in the separate `kk_post_search` IndexedDB. Large forums are split into thread-batch chunks below 40 MB JSON. See [docs/fulltext-search.md](docs/fulltext-search.md) for the crawler/builder commands and format details.
+Post index chunks are published alongside the title index under `https://kitty-kats-title-index.pages.dev/` (manifest `kk-post-manifest.json`, chunks `kk-post-index-<forumId>*.json.gz`). The initial post index covers public threads crawled so far (about 6.8k threads / 300k posts across 42 forums); the remaining threads are being added in later crawl rounds while Cloudflare rate limits allow. Chunks are loaded lazily for the selected forum and cached in the separate `kk_post_search` IndexedDB. Large forums are split into thread-batch chunks below 40 MB JSON. See [docs/fulltext-search.md](docs/fulltext-search.md) for the crawler/builder commands and format details.
 
 ## Development
 
