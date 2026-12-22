@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kitty-Kats Title Search
 // @namespace    https://github.com/Powerbock/kitty-kats-search
-// @version      1.1.1
+// @version      1.1.2
 // @description  Adds a local 180-day thread title index to kitty-kats.net search.
 // @author       Powerbock
 // @match        https://kitty-kats.net/*
@@ -1694,6 +1694,28 @@
     return { generatedAt: new Date(payload.generatedAt).toISOString(), chunks };
   }
 
+  function isValidPostId(postId) {
+    return /^[1-9]\d{0,14}$/.test(postId) || /^rss-[a-z0-9-]{1,80}$/.test(postId);
+  }
+
+  function normalizePostUrl(value) {
+    if (typeof value !== 'string' || !value.trim()) {
+      return '';
+    }
+    try {
+      const url = new URL(value.trim());
+      if (url.protocol !== 'https:' || url.origin !== SITE_ORIGIN) {
+        return '';
+      }
+      if (!/^\/threads\/(?:[^/]+\.)?[1-9]\d{0,14}\/[^?#]*$/.test(url.pathname)) {
+        return '';
+      }
+      return url.href;
+    } catch {
+      return '';
+    }
+  }
+
   function validatePostIndex(payload, {
     now = Date.now(),
     windowDays = WINDOW_DAYS,
@@ -1732,16 +1754,24 @@
         const postId = String(rawPost.id == null ? '' : rawPost.id);
         const postedAt = Number(rawPost.postedAt);
         const text = collapseWhitespace(rawPost.text);
-        if (!/^[1-9]\d{0,14}$/.test(postId) || postIds.has(postId) || !Number.isFinite(postedAt)
+        if (!isValidPostId(postId) || postIds.has(postId) || !Number.isFinite(postedAt)
           || postedAt < cutoff || !text) {
           continue;
         }
         postIds.add(postId);
-        posts.push({
+        const url = normalizePostUrl(rawPost.url);
+        const entry = {
           id: postId,
           postedAt,
           text: text.length > POST_MAX_TEXT_LENGTH ? text.slice(0, POST_MAX_TEXT_LENGTH) : text,
-        });
+        };
+        if (url) {
+          entry.url = url;
+        }
+        if (rawPost.source === 'rss') {
+          entry.source = 'rss';
+        }
+        posts.push(entry);
       }
       if (!posts.length) {
         continue;
@@ -2208,6 +2238,10 @@
   }
 
   function buildPostUrl(thread, post) {
+    const direct = normalizePostUrl(post && post.url);
+    if (direct) {
+      return direct;
+    }
     const id = String(thread && thread.id || '');
     const postId = String(post && post.id || '');
     const slug = thread && thread.slug ? encodeURIComponent(thread.slug) : '';
@@ -3035,6 +3069,8 @@
     parsePostPage,
     validatePostManifest,
     validatePostIndex,
+    isValidPostId,
+    normalizePostUrl,
     searchPostThreads,
     searchPostThreadsAsync,
     buildPostExcerpt,

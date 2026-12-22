@@ -1,6 +1,6 @@
 {
   "name": "kitty-kats-title-search",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "private": true,
   "description": "Userscript that adds a local 180-day thread title index to kitty-kats.net search.",
   "license": "MIT",
@@ -17,7 +17,8 @@
     "update:rss": "node tools/crawl-index.mjs --global-only && node tools/build-index.mjs --input exports/crawl.json --output exports/kk-title-index.json --gzip",
     "deploy:pages": "bash tools/deploy-pages.sh",
     "crawl:posts": "node tools/crawl-posts.mjs",
-    "build:post-index": "node tools/build-post-index.mjs"
+    "build:post-index": "node tools/build-post-index.mjs",
+    "update:posts-rss": "node tools/update-posts-rss.mjs"
   },
   "devDependencies": {
     "fake-indexeddb": "^6.2.9",

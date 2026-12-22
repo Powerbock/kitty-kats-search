@@ -31,7 +31,7 @@ This repository contains a public userscript that restores title search for rece
 - UI: local results are injected directly into the normal search page as a native-looking `section.block`, below the search form and above native result blocks. No modal or overlay. The block header contains a manual sort toggle (`Newest` default, `Relevance` alternative) with `aria-pressed`, plus a forum filter dropdown (`All forums` default plus the 51 public forums). Choices are stored in `localStorage['kk_title_search.sortMode']` and `localStorage['kk_title_search.forumFilter']` and survive AJAX DOM replacement and reloads. Invalid/unavailable storage falls back to `Newest` / `all`. The forum filter stays usable when the selected forum has no matches and the empty state names that forum.
 - Search form integration must work both for URL queries (`/search/?q=...`) and for native form submissions. XenForo can answer a form submission with a no-results message while leaving the URL at `/search/` without a `q` parameter; local results must still appear. The `/search/search?keywords=...` fallback URL is supported as well.
 - Browsers: Chrome and Firefox via Tampermonkey/Violentmonkey. Standard web APIs only; no Chrome-only APIs.
-- Userscript metadata must stay at the current release version (`1.1.1`), with `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes`, `@grant none` and `@downloadURL`/`@updateURL` pointing to the raw `main` userscript.
+- Userscript metadata must stay at the current release version (`1.1.2`), with `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes`, `@grant none` and `@downloadURL`/`@updateURL` pointing to the raw `main` userscript.
 - Regression case: search `stefani undercover angel` must find thread `2938029` with URL:
   `https://kitty-kats.net/threads/stefani-undercover-angel-2-79-pictures-hi-res-16-dec-2026.2938029/`
 
@@ -54,6 +54,7 @@ This repository contains a public userscript that restores title search for rece
 - All sources run only on kitty-kats.net search pages, after local results have been rendered. Page load handles a URL `q`; on `/search/` without a usable `q`, a capture-phase submit listener on `form[action*="/search/search"]` runs the same pipeline with the entered `keywords` value (deferred with `setTimeout(..., 0)`).
 - Performance: post tokenization is cached per post object; asynchronous post searches time-slice and cancel stale runs so UI interactions stay responsive. The mutation observer watches only `.p-body-pageContent` and its parent (direct children), not the whole body.
 - Back-navigation: local result clicks store href/list URL/scroll position in `sessionStorage['kk_title_search.returnState']`; on return to the same search page `history.scrollRestoration` is set to `manual` and the linked result is scrolled into view after title/post rendering.
+- RSS post refresh: `tools/update-posts-rss.mjs` reads the two global public RSS feeds, extracts only the newest post text per thread (no quotes, signatures, images or Members Only), keeps HTML-crawled posts and replaces only the previous RSS post for that thread. RSS posts use deterministic `rss-<threadId>-<hash>` ids and a `/latest` fallback URL.
 - No tracking, telemetry or upload of local data. Shared index requests use `credentials: 'omit'`.
 
 ## Architecture
@@ -96,6 +97,7 @@ This repository contains a public userscript that restores title search for rece
 - `tools/crawl-html.mjs` – maintainer HTML 180-day backfill crawler
 - `tools/socks_fetch.py` – optional SOCKS5 fetch helper for the HTML crawler
 - `tools/crawl-posts.mjs` – resumable public post crawler for the opt-in post index
+- `tools/update-posts-rss.mjs` – updates newest public post texts from the global RSS feeds (text only)
 - `tools/build-post-index.mjs` – post chunk builder with per-forum thread-batch splitting
 - `tools/deploy-pages.sh` – Cloudflare Pages deploy helper using environment credentials
 - `tools/build-index.mjs` – shared-index build/export CLI

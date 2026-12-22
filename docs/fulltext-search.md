@@ -121,6 +121,7 @@ Implemented, approved and released as an opt-in feature:
 - Opt-in UI block "Local post matches" with forum filter, sort toggle, safe excerpt and link to the exact post (`/threads/<slug>.<id>/post-<postId>`)
 - Internal test sample: 3 threads / 13 posts in forum chunks 15 and 27, deployed only as Cloudflare Pages preview branch `fulltext-test` (`https://fulltext-test.kitty-kats-title-index.pages.dev/`)
 - Tests: all Node unit/runtime tests pass; live preview import tested in Node
+- Future updates: `npm run update:posts-rss` refreshes the newest public post text per thread from the two global public RSS feeds (text only; quotes/signatures/images ignored; existing HTML posts kept; only previous RSS post replaced). Build and deploy as usual.
 - The initial production post index covers ~6.8k threads / 300k posts across 42 forums (42 per-forum chunks, ~17 MB gzip total). Remaining threads are added incrementally as crawl rounds complete; title search always works independently.
 
 Browser test activation (local only, via DevTools console):

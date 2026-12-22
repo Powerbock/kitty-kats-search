@@ -11,6 +11,7 @@ The board's built-in search still finds older threads, but its server-side index
 - Manual sort toggle in the results header: `Newest` (default) or `Relevance` (strict title/phrase/proximity hierarchy); the choice is saved per browser
 - Optional forum filter dropdown in the results header: `All forums` (default) or one of the 51 public forums; saved per browser
 - Opt-in full-text post search (`Post text: Off/On`, default off) with lazy per-forum chunk loading, links to exact posts, separate IndexedDB and safe text excerpts
+- Incremental post text refresh from the public global RSS feeds (`npm run update:posts-rss`)
 - Performance: post tokenization is cached per post and post searches run time-sliced asynchronously with cancellation, so the page stays responsive
 - Back-navigation: clicking a local result remembers the result and restores the scroll position on returning to the search page
 - Native-looking local results block on search pages, without an overlay or modal
@@ -225,6 +226,7 @@ tools/crawl-html.mjs              maintainer HTML 180-day backfill crawler
 tools/crawl-index.mjs             maintainer RSS crawler and global incremental refresh
 tools/socks_fetch.py              optional SOCKS5 fetch helper for the HTML crawler
 tools/deploy-pages.sh             Cloudflare Pages deploy helper (env credentials)
+tools/update-posts-rss.mjs         RSS refresh for newest public post texts
 tools/build-index.mjs             maintainer tool for minimal public index snapshots
 docs/index-format.md              shared index schema, validation and hosting notes
 docs/fulltext-search.md           preparation plan for opt-in post full-text search (needs approval)
