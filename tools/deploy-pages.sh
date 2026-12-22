@@ -31,18 +31,11 @@ cleanup() {
 trap cleanup EXIT
 
 cp "$index_file" "$staging_dir/kk-title-index.json.gz"
-post_index_dir="$repo_root/exports/post-index"
-if [[ -d "$post_index_dir" ]]; then
-  cp -R "$post_index_dir"/. "$staging_dir"/
-fi
-cat > "$staging_dir/_headers" <<'EOF'
-/*
-  Access-Control-Allow-Origin: *
-  Cache-Control: public, max-age=60
+cat > "$staging_dir/_headers" <<'EOF2'
 /kk-title-index.json.gz
   Access-Control-Allow-Origin: *
   Cache-Control: public, max-age=300
-EOF
+EOF2
 
 cd "$repo_root"
 # shellcheck disable=SC2086

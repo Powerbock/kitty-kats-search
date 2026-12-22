@@ -1,12 +1,5 @@
 # AGENTS.md – Kitty-Kats Title Search
 
-> **Board administration approval:** Public post-content indexing for the opt-in
-> full-text search has been approved. Post text may be indexed only for public
-> forums, only within the 180-day window, and only with the existing limits:
-> no images, attachments, avatars, signatures or private/login-only content.
-> The post search stays opt-in (off by default). Never commit crawled post text,
-> post chunks or index snapshots.
-
 ## Purpose
 
 This repository contains a public userscript that restores title search for recent threads on kitty-kats.net. The board's native search index is stale and cannot be rebuilt because the administrator is unreachable. The userscript supplements the existing search page with local results.
@@ -24,14 +17,13 @@ This repository contains a public userscript that restores title search for rece
 ## Required behavior
 
 - Index window: 180 days by thread activity (`lastActivityAt`), relative to the current time.
-- Coverage: the 51 public forums from the public forum index via `PUBLIC_FORUMS`.
-- Opt-in post full-text search: public post text only (no images, attachments, avatars or signatures), public forums, 180-day window, enabled by manual toggle or `localStorage['kk_title_search.postSearchEnabled']` (default off). Post index chunks are loaded lazily per selected forum from `POST_INDEX_BASE_URL` (override `localStorage['kk_title_search.postIndexBase']`) into the separate IndexedDB `kk_post_search`, validated against allowlist/window/limits, and cached per chunk. Title search remains independent and always available. "The Twilight Zone" (forum id 300, Members Only) and any forum not on the allowlist are excluded everywhere. Unknown/login-only forums are never indexed.
-- Thread metadata only for the title index: `id`, `slug`, `title`, `prefix`, `author`, `startedAt`, `lastActivityAt`, `forumId`, `forumLabel`. URLs are derived and validated. Post content is stored only in the opt-in post index with public text, post id and timestamp.
+- Coverage: the 51 public forums from the public forum index via `PUBLIC_FORUMS`. "The Twilight Zone" (forum id 300, Members Only) and any forum not on the allowlist are excluded everywhere. Unknown/login-only forums are never indexed.
+- Thread metadata only: `id`, `slug`, `title`, `prefix`, `author`, `startedAt`, `lastActivityAt`, `forumId`, `forumLabel`. URLs are derived and validated.
 - Older threads: leave native board results visible and usable; do not remove, hide or reorder them.
 - UI: local results are injected directly into the normal search page as a native-looking `section.block`, below the search form and above native result blocks. No modal or overlay. The block header contains a manual sort toggle (`Newest` default, `Relevance` alternative) with `aria-pressed`, plus a forum filter dropdown (`All forums` default plus the 51 public forums). Choices are stored in `localStorage['kk_title_search.sortMode']` and `localStorage['kk_title_search.forumFilter']` and survive AJAX DOM replacement and reloads. Invalid/unavailable storage falls back to `Newest` / `all`. The forum filter stays usable when the selected forum has no matches and the empty state names that forum.
 - Search form integration must work both for URL queries (`/search/?q=...`) and for native form submissions. XenForo can answer a form submission with a no-results message while leaving the URL at `/search/` without a `q` parameter; local results must still appear. The `/search/search?keywords=...` fallback URL is supported as well.
 - Browsers: Chrome and Firefox via Tampermonkey/Violentmonkey. Standard web APIs only; no Chrome-only APIs.
-- Userscript metadata must stay at the current release version (`1.1.2`), with `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes`, `@grant none` and `@downloadURL`/`@updateURL` pointing to the raw `main` userscript.
+- Userscript metadata must stay at the current release version (`1.1.3`), with `@match https://kitty-kats.net/*`, `@run-at document-idle`, `@noframes`, `@grant none` and `@downloadURL`/`@updateURL` pointing to the raw `main` userscript.
 - Regression case: search `stefani undercover angel` must find thread `2938029` with URL:
   `https://kitty-kats.net/threads/stefani-undercover-angel-2-79-pictures-hi-res-16-dec-2026.2938029/`
 
@@ -52,9 +44,8 @@ This repository contains a public userscript that restores title search for rece
 - **New posts:** same-origin `/whats-new/posts/` on search page load when older than 15 minutes. At most 5 pages, 750 ms between pages, stops at the 180-day boundary, on an empty/challenge page or when no next link exists. Only allowlisted public forums inside the window are stored. Challenges and HTTP 403/429/503 set a 60-minute backoff; other failures set a 15-minute backoff.
 - **Public forum pages:** when no shared index was imported (disabled, unreachable or invalid), scan the first page of each of the 51 allowlisted forums via `/forums/<id>/`, at most once per 24 hours, sequential with a 300 ms pause. Store only threads inside the 180-day window; use the forum id from the allowlist as `defaultForum`. Report progress via `onProgress` and let the page re-render. A challenge sets a 60-minute backoff; other failures set a 30-minute backoff and stop the scan. Skip this scan whenever the shared index is `fresh` or `imported`. Do not turn it into an unlimited multi-page crawl in the browser.
 - All sources run only on kitty-kats.net search pages, after local results have been rendered. Page load handles a URL `q`; on `/search/` without a usable `q`, a capture-phase submit listener on `form[action*="/search/search"]` runs the same pipeline with the entered `keywords` value (deferred with `setTimeout(..., 0)`).
-- Performance: post tokenization is cached per post object; asynchronous post searches time-slice and cancel stale runs so UI interactions stay responsive. The mutation observer watches only `.p-body-pageContent` and its parent (direct children), not the whole body.
-- Back-navigation: local result clicks store href/list URL/scroll position in `sessionStorage['kk_title_search.returnState']`; on return to the same search page `history.scrollRestoration` is set to `manual` and the linked result is scrolled into view after title/post rendering.
-- RSS post refresh: `tools/update-posts-rss.mjs` reads the two global public RSS feeds, extracts only the newest post text per thread (no quotes, signatures, images or Members Only), keeps HTML-crawled posts and replaces only the previous RSS post for that thread. RSS posts use deterministic `rss-<threadId>-<hash>` ids and a `/latest` fallback URL.
+- Performance: the mutation observer watches only `.p-body-pageContent` and its parent (direct children), not the whole body.
+- Back-navigation: result clicks store href/list URL/scroll position in `sessionStorage['kk_title_search.returnState']`; on return to the same search page `history.scrollRestoration` is set to `manual` and the linked result is scrolled into view after rendering.
 - No tracking, telemetry or upload of local data. Shared index requests use `credentials: 'omit'`.
 
 ## Architecture
@@ -96,13 +87,9 @@ This repository contains a public userscript that restores title search for rece
 - `tools/crawl-index.mjs` – maintainer RSS crawler for the public crawl export
 - `tools/crawl-html.mjs` – maintainer HTML 180-day backfill crawler
 - `tools/socks_fetch.py` – optional SOCKS5 fetch helper for the HTML crawler
-- `tools/crawl-posts.mjs` – resumable public post crawler for the opt-in post index
-- `tools/update-posts-rss.mjs` – updates newest public post texts from the global RSS feeds (text only)
-- `tools/build-post-index.mjs` – post chunk builder with per-forum thread-batch splitting
 - `tools/deploy-pages.sh` – Cloudflare Pages deploy helper using environment credentials
 - `tools/build-index.mjs` – shared-index build/export CLI
 - `docs/index-format.md` – shared index schema and hosting notes
-- `docs/fulltext-search.md` – preparation plan for opt-in post full-text search; post content remains forbidden until the administration explicitly approves it
 - `package.json`, `package-lock.json` – npm scripts and dev dependencies
 - `README.md`, `AGENTS.md`, `LICENSE`
 

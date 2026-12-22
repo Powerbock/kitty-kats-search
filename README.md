@@ -10,10 +10,6 @@ The board's built-in search still finds older threads, but its server-side index
 - Title normalization plus token, phrase and recency ranking
 - Manual sort toggle in the results header: `Newest` (default) or `Relevance` (strict title/phrase/proximity hierarchy); the choice is saved per browser
 - Optional forum filter dropdown in the results header: `All forums` (default) or one of the 51 public forums; saved per browser
-- Opt-in full-text post search (`Post text: Off/On`, default off) with lazy per-forum chunk loading, links to exact posts, separate IndexedDB and safe text excerpts
-- Incremental post text refresh from the public global RSS feeds (`npm run update:posts-rss`)
-- Performance: post tokenization is cached per post and post searches run time-sliced asynchronously with cancellation, so the page stays responsive
-- Back-navigation: clicking a local result remembers the result and restores the scroll position on returning to the search page
 - Native-looking local results block on search pages, without an overlay or modal
 - Native board results stay visible and are never removed, hidden or reordered
 - Shared static index over HTTPS with CORS, plain JSON or gzip, hosted on GitHub and configured by default
@@ -126,7 +122,7 @@ There are two ways to configure the URL:
 
 Plain `.json` and gzip-compressed files are supported. Gzip is detected by its magic bytes, not by the file extension, so a host that serves `.json.gz` with `Content-Encoding: gzip` also works. Index payloads are bounded in size before reading and after decompression (10 MiB compressed, 50 MiB decoded).
 
-The exact format, field list, validation rules and an example are in [docs/index-format.md](docs/index-format.md). Full-text search inside posts is not enabled; the preparation plan and the open permission question are documented in [docs/fulltext-search.md](docs/fulltext-search.md).
+The exact format, field list, validation rules and an example are in [docs/index-format.md](docs/index-format.md).
 
 ### Building an index snapshot
 
@@ -199,12 +195,6 @@ Upload the generated file to your static host and configure the URL as described
 - Cloudflare rate limits apply; the script backs off and never bypasses challenges.
 - Not affiliated with or endorsed by kitty-kats.net staff.
 
-## Opt-in full-text post search
-
-The board administration approved indexing public post text for the opt-in full-text search. It is off by default and can be enabled with the "Post text" toggle in the local results header (or `localStorage['kk_title_search.postSearchEnabled'] = '1'`). Only public forum posts within the 180-day window are included; images, attachments, avatars, signatures, quotes and private/login-only areas are not indexed. The title index remains independent and always available as a fallback.
-
-Post index chunks are published alongside the title index under `https://kitty-kats-title-index.pages.dev/` (manifest `kk-post-manifest.json`, chunks `kk-post-index-<forumId>*.json.gz`). The initial post index covers public threads crawled so far (about 6.8k threads / 300k posts across 42 forums); the remaining threads are being added in later crawl rounds while Cloudflare rate limits allow. Chunks are loaded lazily for the selected forum and cached in the separate `kk_post_search` IndexedDB. Large forums are split into thread-batch chunks below 40 MB JSON. See [docs/fulltext-search.md](docs/fulltext-search.md) for the crawler/builder commands and format details.
-
 ## Development
 
 Requirements: Node.js 20 or newer (tested on Node.js 26) and npm on Windows 11 or any other OS.
@@ -226,10 +216,8 @@ tools/crawl-html.mjs              maintainer HTML 180-day backfill crawler
 tools/crawl-index.mjs             maintainer RSS crawler and global incremental refresh
 tools/socks_fetch.py              optional SOCKS5 fetch helper for the HTML crawler
 tools/deploy-pages.sh             Cloudflare Pages deploy helper (env credentials)
-tools/update-posts-rss.mjs         RSS refresh for newest public post texts
 tools/build-index.mjs             maintainer tool for minimal public index snapshots
 docs/index-format.md              shared index schema, validation and hosting notes
-docs/fulltext-search.md           preparation plan for opt-in post full-text search (needs approval)
 package.json                      npm scripts and dev dependencies
 README.md
 AGENTS.md
@@ -247,6 +235,7 @@ LICENSE
 - Incremental "New posts" paging, throttling, backoff and cutoff handling
 - Public forum first-page scan: allowlist, window filtering, throttling, progress and challenge backoff
 - Sort toggle (`Newest` default / `Relevance`), forum filter, persistent storage and strict relevance ranking
+- Back-navigation restores the clicked result position on the search page
 - Native search form submission on `/search/` without a `q` URL, plus the `/search/search?keywords=...` fallback page
 - DOM injection below the search form and above native results, native results left intact, no overlay, XSS-safe rendering, empty/zero-result states
 - End-to-end search page flow with a gzipped shared index and unavailable-network fallback
