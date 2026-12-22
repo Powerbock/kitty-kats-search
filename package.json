@@ -17,7 +17,7 @@
     "update:rss": "node tools/crawl-index.mjs --global-only && node tools/build-index.mjs --input exports/crawl.json --output exports/kk-title-index.json --gzip",
     "deploy:pages": "bash tools/deploy-pages.sh",
     "crawl:posts": "node tools/crawl-posts.mjs",
-    "build:post-index": "node tools/build-post-index.mjs",
+    "build:post-index": "node tools/build-post-index.mjs --input exports/posts-crawl-all.json --output-dir exports/post-index",
     "update:posts-rss": "node tools/update-posts-rss.mjs"
   },
   "devDependencies": {

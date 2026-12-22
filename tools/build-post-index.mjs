@@ -16,13 +16,13 @@ class CliError extends Error {}
 const DEFAULT_MAX_CHUNK_JSON_BYTES = 40 * 1024 * 1024;
 
 const USAGE = `Usage:
-  node tools/build-post-index.mjs --input <posts-crawl.json> [options]
+  node tools/build-post-index.mjs [options]
 
 Builds the internal, opt-in post-content chunks (not published by default).
 Requires explicit forum administration approval before any public release.
 
 Options:
-  --input <file>        Post crawl export (default: exports/posts-crawl.json)
+  --input <file>        Post crawl export (default: exports/posts-crawl-all.json)
   --output-dir <dir>    Output directory (default: exports/post-index)
   --max-chunk-bytes <n> Split large forums into thread batches below this JSON size (default: ${DEFAULT_MAX_CHUNK_JSON_BYTES})
   --now <date>          Override build time (ISO date)
@@ -31,7 +31,7 @@ Options:
 
 export function parseArgs(argv) {
   const options = {
-    input: path.join('exports', 'posts-crawl.json'),
+    input: path.join('exports', 'posts-crawl-all.json'),
     outputDir: path.join('exports', 'post-index'),
     maxChunkBytes: DEFAULT_MAX_CHUNK_JSON_BYTES,
     now: new Date(),
@@ -75,6 +75,28 @@ function cleanText(value) {
   return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, api.POST_MAX_TEXT_LENGTH || 50000);
 }
 
+function isValidPostId(postId) {
+  return /^[1-9]\d{0,14}$/.test(postId) || /^rss-[a-z0-9-]{1,80}$/.test(postId);
+}
+
+function normalizePostUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) {
+    return '';
+  }
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== 'https:' || url.origin !== api.SITE_ORIGIN) {
+      return '';
+    }
+    if (!/^\/threads\/(?:[^/]+\.)?[1-9]\d{0,14}\/[^?#]*$/.test(url.pathname)) {
+      return '';
+    }
+    return url.href;
+  } catch {
+    return '';
+  }
+}
+
 export function buildPostIndex(payload, { now = new Date(), allowedForums = api.PUBLIC_FORUMS, maxChunkJsonBytes = DEFAULT_MAX_CHUNK_JSON_BYTES } = {}) {
   const rawThreads = Array.isArray(payload) ? payload : payload && payload.threads;
   if (!Array.isArray(rawThreads)) {
@@ -112,13 +134,21 @@ export function buildPostIndex(payload, { now = new Date(), allowedForums = api.
       const postId = String(rawPost.id == null ? '' : rawPost.id);
       const postedAt = Number(rawPost.postedAt);
       const text = cleanText(rawPost.text);
-      if (!/^[1-9]\d{0,14}$/.test(postId) || seenPostIds.has(postId) || !Number.isFinite(postedAt)
+      if (!isValidPostId(postId) || seenPostIds.has(postId) || !Number.isFinite(postedAt)
         || postedAt < cutoff || !text) {
         stats.droppedPosts += 1;
         continue;
       }
       seenPostIds.add(postId);
-      posts.push({ id: postId, postedAt, text });
+      const post = { id: postId, postedAt, text };
+      const url = normalizePostUrl(rawPost.url);
+      if (url) {
+        post.url = url;
+      }
+      if (rawPost.source === 'rss') {
+        post.source = 'rss';
+      }
+      posts.push(post);
     }
     if (!posts.length) {
       stats.skippedThreads += 1;
