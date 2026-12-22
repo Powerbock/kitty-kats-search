@@ -195,7 +195,7 @@ export async function crawlPosts({
     }
   }
   const resumeIds = resume
-    ? new Set([...merged.values()].filter((thread) => thread.posts.length > 0).map((thread) => thread.id))
+    ? new Set([...merged.values()].map((thread) => thread.id))
     : new Set();
   const errors = [];
   let skippedExisting = 0;
@@ -272,8 +272,19 @@ export async function crawlPosts({
         }
       }
       if (!parsed.posts.length) {
-        errors.push({ source: `thread-${thread.id}`, url: pageUrl, code: 'no-posts' });
-        failed = true;
+        // Mark text-less threads (for example image-only posts) as processed so
+        // resume does not spend another request on them every round.
+        const existing = merged.get(thread.id);
+        merged.set(thread.id, {
+          id: thread.id,
+          slug: thread.slug || (existing && existing.slug) || '',
+          title: thread.title || (existing && existing.title) || '',
+          forumId: thread.forumId,
+          posts: existing ? existing.posts : [],
+        });
+        if (!existing) {
+          errors.push({ source: `thread-${thread.id}`, url: pageUrl, code: 'no-posts' });
+        }
         break;
       }
       if (newestOnPage < cutoff) {

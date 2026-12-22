@@ -277,6 +277,33 @@ test('syncPostIndex with a forum filter only loads chunks for that forum', async
 });
 
 
+test('crawlPosts marks text-less threads as processed so resume skips them', async () => {
+  const thread = { id: THREAD_ID, slug: THREAD_SLUG, title: 'Empty Thread', forumId: 15 };
+  const emptyPage = '<!DOCTYPE html><html><body><div class="p-body-pageContent"><article class="message message--post" data-content="post-19269999"><div class="message-content"><div class="message-userContent"><div class="bbWrapper"><img src="x.jpg"></div></div></div></article></div></body></html>';
+  const first = await crawlPosts({
+    threads: [thread],
+    fetchFn: async (url) => ({ text: emptyPage, url }),
+    now: FIXED_NOW,
+    delayMs: 0,
+    sleep: async () => {},
+    allowedForums: { 15: api.PUBLIC_FORUMS[15] },
+  });
+  assert.equal(first.threads.some((item) => item.id === THREAD_ID && item.posts.length === 0), true);
+  let requests = 0;
+  const second = await crawlPosts({
+    threads: [thread],
+    previousThreads: first.threads,
+    resume: true,
+    fetchFn: async (url) => { requests += 1; return { text: emptyPage, url }; },
+    now: FIXED_NOW,
+    delayMs: 0,
+    sleep: async () => {},
+    allowedForums: { 15: api.PUBLIC_FORUMS[15] },
+  });
+  assert.equal(requests, 0);
+  assert.equal(second.skippedExisting, 1);
+});
+
 test('crawlPosts resume skips threads already present with posts', async () => {
   const thread = { id: THREAD_ID, slug: THREAD_SLUG, title: 'Example Thread', forumId: 15 };
   const previous = [{
