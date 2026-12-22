@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kitty-Kats Title Search
 // @namespace    https://github.com/Powerbock/kitty-kats-search
-// @version      1.1.3
+// @version      1.1.4
 // @description  Adds a local 180-day thread title index to kitty-kats.net search.
 // @author       Powerbock
 // @match        https://kitty-kats.net/*
@@ -29,6 +29,8 @@
   const SHARED_INDEX_URL_STORAGE_KEY = 'kk_title_search.sharedIndexUrl';
   const SORT_MODE_STORAGE_KEY = 'kk_title_search.sortMode';
   const FORUM_FILTER_STORAGE_KEY = 'kk_title_search.forumFilter';
+  const LEGACY_POST_STORAGE_KEYS = ['kk_title_search.postSearchEnabled', 'kk_title_search.postIndexBase'];
+  const LEGACY_POST_DB_NAME = 'kk_post_search';
   const RETURN_STATE_KEY = 'kk_title_search.returnState';
   const RETURN_STATE_MAX_AGE_MS = 10 * 60 * 1000;
   const DEFAULT_FORUM_FILTER = 'all';
@@ -1657,6 +1659,29 @@
     return collapseWhitespace(input && input.value);
   }
 
+  function cleanupLegacyPostSearch(storage, idb) {
+    for (const key of LEGACY_POST_STORAGE_KEYS) {
+      try {
+        if (storage) {
+          storage.removeItem(key);
+        }
+      } catch {
+        // Ignore unavailable storage.
+      }
+    }
+    if (idb && typeof idb.deleteDatabase === 'function') {
+      try {
+        const request = idb.deleteDatabase(LEGACY_POST_DB_NAME);
+        if (request) {
+          request.onerror = () => {};
+          request.onblocked = () => {};
+        }
+      } catch {
+        // Ignore unavailable IndexedDB.
+      }
+    }
+  }
+
   function bindNativeSearchForm(doc, options = {}) {
     if (!doc || typeof doc.addEventListener !== 'function') {
       return () => {};
@@ -2030,6 +2055,7 @@
     readLastQuery,
     clearLastQuery,
     getPrefilledSearchQuery,
+    cleanupLegacyPostSearch,
     bindNativeSearchForm,
     buildIndexStatus,
     findInsertionPoint,
@@ -2074,6 +2100,7 @@
     DOMParserImpl: window.DOMParser,
   };
 
+  cleanupLegacyPostSearch(pageOptions.storage, pageOptions.idb);
   bindNativeSearchForm(window.document, pageOptions);
 
   if (!getSearchPageInfo(window.location)) {

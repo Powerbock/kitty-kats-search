@@ -520,6 +520,25 @@ test('supports the XenForo search fallback URL with a keywords parameter', async
   assert.deepEqual([...doc.querySelector('.p-body-pageContent').children], [block, nativeMessage]);
 });
 
+test('cleanupLegacyPostSearch removes old post search localStorage keys and IndexedDB', () => {
+  const data = new Map([
+    [api.LEGACY_POST_STORAGE_KEYS?.[0] || 'kk_title_search.postSearchEnabled', '1'],
+    ['kk_title_search.postIndexBase', 'https://old.example/'],
+    ['kk_title_search.sortMode', 'relevance'],
+  ]);
+  const storage = {
+    removeItem: (key) => { data.delete(key); },
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+  };
+  const deleted = [];
+  const idb = { deleteDatabase: (name) => { deleted.push(name); return {}; } };
+  api.cleanupLegacyPostSearch(storage, idb);
+  assert.equal(data.has('kk_title_search.postSearchEnabled'), false);
+  assert.equal(data.has('kk_title_search.postIndexBase'), false);
+  assert.equal(data.get('kk_title_search.sortMode'), 'relevance');
+  assert.deepEqual(deleted, ['kk_post_search']);
+});
+
 test('does not inject on pages without a usable search query', async () => {
   const idb = makeIdb();
   const cases = [
