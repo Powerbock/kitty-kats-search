@@ -53,6 +53,28 @@ test('parsePostPage extracts only public post text and ignores quotes, signature
   assert.equal(parsed.prevUrl, `${api.SITE_ORIGIN}/threads/${THREAD_SLUG}.${THREAD_ID}/page-2`);
 });
 
+test('searchPostThreadsAsync matches the sync search and can be cancelled', async () => {
+  const threads = [];
+  for (let i = 0; i < 50; i += 1) {
+    threads.push({
+      id: String(2941000 + i),
+      slug: `thread-${i}`,
+      title: `Thread ${i}`,
+      forumId: i % 2 === 0 ? 15 : 118,
+      posts: [{ id: String(1930000 + i), postedAt: FIXED_NOW - (i + 1) * api.DAY_MS, text: `Post ${i} with winter collection words and a phrase` }],
+    });
+  }
+  const sync = api.searchPostThreads(threads, 'winter collection', { now: FIXED_NOW, limit: 20 });
+  const asyncResult = await api.searchPostThreadsAsync(threads, 'winter collection', { now: FIXED_NOW, limit: 20, yieldMs: 0 });
+  assert.deepEqual(asyncResult.map((m) => m.post.id), sync.map((m) => m.post.id));
+  const cancelled = await api.searchPostThreadsAsync(threads, 'winter collection', {
+    now: FIXED_NOW,
+    yieldMs: 0,
+    isCancelled: () => true,
+  });
+  assert.equal(cancelled, null);
+});
+
 test('validatePostIndex enforces public forum, window and text fields', () => {
   const payload = {
     format: api.POST_INDEX_FORMAT,
@@ -438,4 +460,56 @@ test('opt-in post search toggle starts off, enables post search on click and per
   doc.querySelector('[data-post-search]').click();
   assert.equal(api.readPostSearchEnabled(storage), false);
   assert.equal(doc.getElementById(api.POST_RESULTS_ID), null);
+});
+
+
+test('clicking a local result saves return state and restores scroll position on back', async () => {
+  const idb = new IDBFactory();
+  const sessionMap = new Map();
+  const sessionStore = {
+    getItem: (key) => (sessionMap.has(key) ? sessionMap.get(key) : null),
+    setItem: (key, value) => { sessionMap.set(key, String(value)); },
+    removeItem: (key) => { sessionMap.delete(key); },
+  };
+  const thread = makeThread({ id: '2940500', slug: 'scroll-target', title: 'Scroll Target', forumId: 15 });
+  const seedDb = await api.openDatabase(idb, 'kk_scroll_test');
+  await api.upsertThreads(seedDb, [thread]);
+  seedDb.close();
+
+  const url = 'https://kitty-kats.net/search/?q=scroll+target';
+  const firstDom = new JSDOM(fixture('search-page.html'), { url });
+  await api.runSearchPage({
+    doc: firstDom.window.document,
+    locationObj: firstDom.window.location,
+    idb,
+    dbName: 'kk_scroll_test',
+    sessionStore,
+    autoSync: false,
+    now: () => FIXED_NOW,
+  });
+  const firstLink = firstDom.window.document.querySelector('.kk-title-search__item a');
+  assert.ok(firstLink);
+  const targetHref = firstLink.getAttribute('href');
+  firstLink.dispatchEvent(new firstDom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const saved = api.readReturnState(sessionStore, FIXED_NOW);
+  assert.ok(saved);
+  assert.equal(saved.href, targetHref);
+  assert.equal(saved.listUrl, url);
+
+  const secondDom = new JSDOM(fixture('search-page.html'), { url });
+  const scrolled = [];
+  secondDom.window.HTMLElement.prototype.scrollIntoView = function scrollIntoViewSpy() {
+    scrolled.push(this.getAttribute('href'));
+  };
+  await api.runSearchPage({
+    doc: secondDom.window.document,
+    locationObj: secondDom.window.location,
+    idb,
+    dbName: 'kk_scroll_test',
+    sessionStore,
+    autoSync: false,
+    now: () => FIXED_NOW,
+  });
+  assert.deepEqual(scrolled, [targetHref]);
+  assert.equal(api.readReturnState(sessionStore, FIXED_NOW), null);
 });

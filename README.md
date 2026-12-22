@@ -11,6 +11,8 @@ The board's built-in search still finds older threads, but its server-side index
 - Manual sort toggle in the results header: `Newest` (default) or `Relevance` (strict title/phrase/proximity hierarchy); the choice is saved per browser
 - Optional forum filter dropdown in the results header: `All forums` (default) or one of the 51 public forums; saved per browser
 - Opt-in full-text post search (`Post text: Off/On`, default off) with lazy per-forum chunk loading, links to exact posts, separate IndexedDB and safe text excerpts
+- Performance: post tokenization is cached per post and post searches run time-sliced asynchronously with cancellation, so the page stays responsive
+- Back-navigation: clicking a local result remembers the result and restores the scroll position on returning to the search page
 - Native-looking local results block on search pages, without an overlay or modal
 - Native board results stay visible and are never removed, hidden or reordered
 - Shared static index over HTTPS with CORS, plain JSON or gzip, hosted on GitHub and configured by default

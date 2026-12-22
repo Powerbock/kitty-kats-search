@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kitty-Kats Title Search
 // @namespace    https://github.com/Powerbock/kitty-kats-search
-// @version      1.1.0
+// @version      1.1.1
 // @description  Adds a local 180-day thread title index to kitty-kats.net search.
 // @author       Powerbock
 // @match        https://kitty-kats.net/*
@@ -42,6 +42,10 @@
   const POST_RESULTS_HEADING_ID = 'kk-post-search-heading';
   const POST_SEARCH_MAX_RESULTS = 100;
   const POST_MAX_TEXT_LENGTH = 50000;
+  const POST_SEARCH_YIELD_MS = 10;
+  const RETURN_STATE_KEY = 'kk_title_search.returnState';
+  const RETURN_STATE_MAX_AGE_MS = 10 * 60 * 1000;
+  const POST_TOKEN_CACHE = new WeakMap();
   const DEFAULT_FORUM_FILTER = 'all';
   const DEFAULT_SORT_MODE = 'newest';
   const SORT_MODES = Object.freeze({ NEWEST: 'newest', RELEVANCE: 'relevance' });
@@ -1447,7 +1451,7 @@
     (doc.head || doc.documentElement).appendChild(style);
   }
 
-  function buildResultsBlock(doc, { query, matches, total, totalThreads, status, limit, sortMode = DEFAULT_SORT_MODE, onSortChange = null, forumFilter = DEFAULT_FORUM_FILTER, onForumFilterChange = null, postSearchEnabled = false, onPostSearchChange = null }) {
+  function buildResultsBlock(doc, { query, matches, total, totalThreads, status, limit, sortMode = DEFAULT_SORT_MODE, onSortChange = null, forumFilter = DEFAULT_FORUM_FILTER, onForumFilterChange = null, postSearchEnabled = false, onPostSearchChange = null, onResultClick = null }) {
     const section = doc.createElement('section');
     section.id = RESULTS_ID;
     section.className = 'block kk-title-search';
@@ -1579,6 +1583,9 @@
       const link = doc.createElement('a');
       link.href = buildThreadUrl(thread);
       link.textContent = thread.title;
+      if (typeof onResultClick === 'function') {
+        link.addEventListener('click', () => onResultClick(link.getAttribute('href')));
+      }
       titleLine.appendChild(link);
       item.appendChild(titleLine);
 
@@ -1624,6 +1631,7 @@
     onForumFilterChange = null,
     postSearchEnabled = false,
     onPostSearchChange = null,
+    onResultClick = null,
   }) {
     const existing = doc.getElementById(RESULTS_ID);
     if (existing) {
@@ -1644,6 +1652,7 @@
       onForumFilterChange,
       postSearchEnabled,
       onPostSearchChange,
+      onResultClick,
     });
     const point = findInsertionPoint(doc);
     if (!point) {
@@ -1770,60 +1779,52 @@
     return `${start > 0 ? '\u2026' : ''}${clean.slice(start, end).trim()}${end < clean.length ? '\u2026' : ''}`;
   }
 
-  function searchPostThreads(threads, query, {
-    now = Date.now(),
-    windowDays = WINDOW_DAYS,
-    allowedForums = PUBLIC_FORUMS,
-    forumFilter = DEFAULT_FORUM_FILTER,
-    sortMode = DEFAULT_SORT_MODE,
-    limit = POST_SEARCH_MAX_RESULTS,
-  } = {}) {
-    const queryTokens = tokenizeTitle(query);
-    if (!queryTokens.length || !Array.isArray(threads)) {
-      return [];
+  function getPostTokenData(post) {
+    if (!post || typeof post.text !== 'string') {
+      return null;
     }
-    const cutoff = windowCutoff(now, windowDays);
+    const cached = POST_TOKEN_CACHE.get(post);
+    if (cached) {
+      return cached;
+    }
+    const normalized = normalizeText(post.text);
+    const entry = normalized
+      ? { normalized, tokens: normalized.split(' '), tokenSet: new Set(normalized.split(' ')) }
+      : null;
+    POST_TOKEN_CACHE.set(post, entry);
+    return entry;
+  }
+
+  function buildPostMatch(thread, post, queryTokens, allowedForums) {
+    if (!post || !Number.isFinite(post.postedAt) || typeof post.text !== 'string') {
+      return null;
+    }
+    const data = getPostTokenData(post);
+    if (!data) {
+      return null;
+    }
+    if (!queryTokens.every((token) => data.tokenSet.has(token))) {
+      return null;
+    }
+    const phrase = containsPhrase(data.tokens, queryTokens);
+    let occurrences = 0;
+    for (const token of data.tokens) {
+      if (queryTokens.includes(token)) {
+        occurrences += 1;
+      }
+    }
+    return {
+      thread,
+      post,
+      forumLabel: allowedForums[String(thread.forumId)],
+      excerpt: buildPostExcerpt(post.text, queryTokens),
+      score: (phrase ? 1000 : 0) + occurrences,
+      phrase,
+    };
+  }
+
+  function sortPostMatches(matches, sortMode, limit) {
     const mode = normalizeSortMode(sortMode);
-    const forum = normalizeForumFilter(forumFilter, allowedForums);
-    const matches = [];
-    for (const thread of threads) {
-      if (!thread || !hasOwn(allowedForums, String(thread.forumId))) {
-        continue;
-      }
-      if (forum !== DEFAULT_FORUM_FILTER && String(thread.forumId) !== forum) {
-        continue;
-      }
-      for (const post of Array.isArray(thread.posts) ? thread.posts : []) {
-        if (!post || !Number.isFinite(post.postedAt) || post.postedAt < cutoff || typeof post.text !== 'string') {
-          continue;
-        }
-        const normalized = normalizeText(post.text);
-        if (!normalized) {
-          continue;
-        }
-        const postTokens = normalized.split(' ');
-        const postTokenSet = new Set(postTokens);
-        if (!queryTokens.every((token) => postTokenSet.has(token))) {
-          continue;
-        }
-        const phrase = containsPhrase(postTokens, queryTokens);
-        let occurrences = 0;
-        for (const token of postTokens) {
-          if (queryTokens.includes(token)) {
-            occurrences += 1;
-          }
-        }
-        const excerpt = buildPostExcerpt(post.text, queryTokens);
-        matches.push({
-          thread,
-          post,
-          forumLabel: allowedForums[String(thread.forumId)],
-          excerpt,
-          score: (phrase ? 1000 : 0) + occurrences,
-          phrase,
-        });
-      }
-    }
     matches.sort((left, right) => {
       if (mode === SORT_MODES.RELEVANCE) {
         if (left.phrase !== right.phrase) {
@@ -1842,6 +1843,136 @@
       return String(right.post.id).localeCompare(String(left.post.id));
     });
     return matches.slice(0, limit);
+  }
+
+  function searchPostThreads(threads, query, {
+    now = Date.now(),
+    windowDays = WINDOW_DAYS,
+    allowedForums = PUBLIC_FORUMS,
+    forumFilter = DEFAULT_FORUM_FILTER,
+    sortMode = DEFAULT_SORT_MODE,
+    limit = POST_SEARCH_MAX_RESULTS,
+  } = {}) {
+    const queryTokens = tokenizeTitle(query);
+    if (!queryTokens.length || !Array.isArray(threads)) {
+      return [];
+    }
+    const cutoff = windowCutoff(now, windowDays);
+    const forum = normalizeForumFilter(forumFilter, allowedForums);
+    const matches = [];
+    for (const thread of threads) {
+      if (!thread || !hasOwn(allowedForums, String(thread.forumId))) {
+        continue;
+      }
+      if (forum !== DEFAULT_FORUM_FILTER && String(thread.forumId) !== forum) {
+        continue;
+      }
+      for (const post of Array.isArray(thread.posts) ? thread.posts : []) {
+        if (!post || !Number.isFinite(post.postedAt) || post.postedAt < cutoff) {
+          continue;
+        }
+        const match = buildPostMatch(thread, post, queryTokens, allowedForums);
+        if (match) {
+          matches.push(match);
+        }
+      }
+    }
+    return sortPostMatches(matches, sortMode, limit);
+  }
+
+  async function searchPostThreadsAsync(threads, query, {
+    now = Date.now(),
+    windowDays = WINDOW_DAYS,
+    allowedForums = PUBLIC_FORUMS,
+    forumFilter = DEFAULT_FORUM_FILTER,
+    sortMode = DEFAULT_SORT_MODE,
+    limit = POST_SEARCH_MAX_RESULTS,
+    yieldMs = POST_SEARCH_YIELD_MS,
+    isCancelled = null,
+    scheduleYield = null,
+  } = {}) {
+    const queryTokens = tokenizeTitle(query);
+    if (!queryTokens.length || !Array.isArray(threads)) {
+      return [];
+    }
+    const cutoff = windowCutoff(now, windowDays);
+    const forum = normalizeForumFilter(forumFilter, allowedForums);
+    const matches = [];
+    const yieldFn = typeof scheduleYield === 'function'
+      ? scheduleYield
+      : () => new Promise((resolve) => setTimeout(resolve, 0));
+    let sliceStarted = Date.now();
+    let checked = 0;
+    for (const thread of threads) {
+      if (typeof isCancelled === 'function' && isCancelled()) {
+        return null;
+      }
+      if (!thread || !hasOwn(allowedForums, String(thread.forumId))) {
+        continue;
+      }
+      if (forum !== DEFAULT_FORUM_FILTER && String(thread.forumId) !== forum) {
+        continue;
+      }
+      for (const post of Array.isArray(thread.posts) ? thread.posts : []) {
+        if (!post || !Number.isFinite(post.postedAt) || post.postedAt < cutoff) {
+          continue;
+        }
+        const match = buildPostMatch(thread, post, queryTokens, allowedForums);
+        if (match) {
+          matches.push(match);
+        }
+        checked += 1;
+        if (yieldMs > 0 && (checked & 255) === 0 && Date.now() - sliceStarted >= yieldMs) {
+          await yieldFn();
+          sliceStarted = Date.now();
+          if (typeof isCancelled === 'function' && isCancelled()) {
+            return null;
+          }
+        }
+      }
+    }
+    return sortPostMatches(matches, sortMode, limit);
+  }
+
+  function readReturnState(store, now = Date.now(), maxAgeMs = RETURN_STATE_MAX_AGE_MS) {
+    if (!store) {
+      return null;
+    }
+    try {
+      const raw = store.getItem(RETURN_STATE_KEY);
+      if (!raw) {
+        return null;
+      }
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.href !== 'string' || typeof parsed.listUrl !== 'string'
+        || !Number.isFinite(parsed.at) || now - parsed.at > maxAgeMs || now - parsed.at < 0) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function clearReturnState(store) {
+    if (!store) {
+      return;
+    }
+    try {
+      store.removeItem(RETURN_STATE_KEY);
+    } catch {
+      // Ignore unavailable storage.
+    }
+  }
+
+  function samePageUrl(left, right) {
+    try {
+      const a = new URL(left);
+      const b = new URL(right);
+      return a.origin === b.origin && a.pathname === b.pathname && a.search === b.search;
+    } catch {
+      return false;
+    }
   }
 
   function readPostSearchEnabled(storage) {
@@ -2099,6 +2230,7 @@
     forumFilter = DEFAULT_FORUM_FILTER,
     onForumFilterChange = null,
     now = Date.now(),
+    onResultClick = null,
   }) {
     const section = doc.createElement('section');
     section.id = POST_RESULTS_ID;
@@ -2200,6 +2332,9 @@
       const link = doc.createElement('a');
       link.href = buildPostUrl(match.thread, match.post);
       link.textContent = match.thread.title;
+      if (typeof onResultClick === 'function') {
+        link.addEventListener('click', () => onResultClick(link.getAttribute('href')));
+      }
       titleLine.appendChild(link);
       item.appendChild(titleLine);
 
@@ -2248,23 +2383,27 @@
     onSortChange = null,
     forumFilter = DEFAULT_FORUM_FILTER,
     onForumFilterChange = null,
+    onResultClick = null,
+    precomputedMatches = null,
   }) {
     const existing = doc.getElementById(POST_RESULTS_ID);
     if (existing) {
       existing.remove();
     }
-    const matches = searchPostThreads(postThreads, query, {
-      now,
-      allowedForums,
-      forumFilter,
-      sortMode,
-      limit,
-    });
+    const matches = Array.isArray(precomputedMatches)
+      ? precomputedMatches.slice(0, limit)
+      : searchPostThreads(postThreads, query, {
+        now,
+        allowedForums,
+        forumFilter,
+        sortMode,
+        limit,
+      });
     ensureResultsStyle(doc);
     const block = buildPostResultsBlock(doc, {
       query,
       matches,
-      total: matches.length,
+      total: Array.isArray(precomputedMatches) ? precomputedMatches.length : matches.length,
       status,
       limit,
       sortMode,
@@ -2272,6 +2411,7 @@
       forumFilter,
       onForumFilterChange,
       now,
+      onResultClick,
     });
     const point = findPostInsertionPoint(doc);
     if (!point) {
@@ -2389,26 +2529,44 @@
     }
   }
 
-  function watchLocalResults(doc, rerender) {
+  function watchLocalResults(doc, rerender, isComplete = null) {
     if (!doc || typeof rerender !== 'function') {
       return;
     }
     disconnectResultsObserver(doc);
     const MutationObserverImpl = (doc.defaultView && doc.defaultView.MutationObserver)
       || (typeof MutationObserver === 'function' ? MutationObserver : null);
-    const target = doc.body || doc.documentElement;
-    if (!MutationObserverImpl || !target) {
+    if (!MutationObserverImpl) {
       return;
     }
+    const content = doc.querySelector('.p-body-pageContent');
+    const targets = [];
+    if (content) {
+      targets.push({ target: content, options: { childList: true } });
+      if (content.parentElement) {
+        targets.push({ target: content.parentElement, options: { childList: true } });
+      }
+    } else if (doc.body || doc.documentElement) {
+      targets.push({ target: doc.body || doc.documentElement, options: { childList: true } });
+    }
+    if (!targets.length) {
+      return;
+    }
+    const completeCheck = () => {
+      if (typeof isComplete === 'function') {
+        return Boolean(isComplete());
+      }
+      return Boolean(doc.getElementById(RESULTS_ID));
+    };
     let scheduled = false;
     const observer = new MutationObserverImpl(() => {
-      if (scheduled || doc.getElementById(RESULTS_ID)) {
+      if (scheduled || completeCheck()) {
         return;
       }
       scheduled = true;
       Promise.resolve().then(() => {
         scheduled = false;
-        if (doc.getElementById(RESULTS_ID)) {
+        if (completeCheck()) {
           return;
         }
         try {
@@ -2418,7 +2576,9 @@
         }
       });
     });
-    observer.observe(target, { childList: true, subtree: true });
+    for (const { target, options } of targets) {
+      observer.observe(target, options);
+    }
     RESULTS_OBSERVERS.set(doc, observer);
   }
 
@@ -2440,6 +2600,7 @@
     forumPageDelayMs = FORUM_SCAN_PAGE_DELAY_MS,
     sleep = defaultSleep,
     queryOverride = null,
+    sessionStore = null,
     postSearchEnabled = undefined,
     postIndexBase = undefined,
   } = {}) {
@@ -2487,11 +2648,63 @@
         error: null,
       };
       let postThreads = [];
+      let postDataVersion = 0;
+      let postMatches = [];
+      let postSearchedKey = '';
+      let postSearchGeneration = 0;
+      let postSearching = false;
       let threads = [];
       let sortMode = readSortMode(storage);
       let forumFilter = readForumFilter(storage);
-      const rerender = () => {
-        const titleUi = injectLocalResults({
+      let titleUi = { total: 0 };
+
+      const initialReturn = readReturnState(sessionStore, now());
+      let returnState = initialReturn && samePageUrl(initialReturn.listUrl, page.url) ? initialReturn : null;
+      if (initialReturn && !returnState) {
+        clearReturnState(sessionStore);
+      }
+      const saveResultClick = (href) => {
+        if (!sessionStore || !href) {
+          return;
+        }
+        try {
+          const win = doc.defaultView;
+          sessionStore.setItem(RETURN_STATE_KEY, JSON.stringify({
+            href,
+            listUrl: page.url,
+            scrollY: win && Number.isFinite(win.scrollY) ? win.scrollY : 0,
+            at: now(),
+          }));
+        } catch {
+          // Ignore unavailable storage.
+        }
+      };
+      const restoreReturnPosition = () => {
+        if (!returnState) {
+          return;
+        }
+        const links = Array.from(doc.querySelectorAll('.kk-title-search__item a'));
+        const target = links.find((link) => link.getAttribute('href') === returnState.href);
+        if (!target) {
+          return;
+        }
+        if (typeof target.scrollIntoView === 'function') {
+          try {
+            target.scrollIntoView({ block: 'center' });
+          } catch {
+            try {
+              target.scrollIntoView();
+            } catch {
+              // Ignore scroll failures.
+            }
+          }
+        }
+        returnState = null;
+        clearReturnState(sessionStore);
+      };
+
+      const renderTitle = () => {
+        titleUi = injectLocalResults({
           doc,
           query: request.query,
           threads,
@@ -2503,44 +2716,97 @@
           onForumFilterChange: handleForumFilterChange,
           postSearchEnabled: postEnabled,
           onPostSearchChange: handlePostSearchChange,
+          onResultClick: saveResultClick,
         });
+        restoreReturnPosition();
+        return titleUi;
+      };
+
+      const renderPostBlock = () => {
         if (!postActive()) {
           const existingPost = doc.getElementById(POST_RESULTS_ID);
           if (existingPost) {
             existingPost.remove();
           }
-        } else {
-          const totalPosts = postThreads.reduce((sum, thread) => sum + (Array.isArray(thread.posts) ? thread.posts.length : 0), 0);
-          const parts = [`Post index: ${formatCount(totalPosts)} posts in ${formatCount(postThreads.length)} threads.`];
-          if (postSync.status === 'loading') {
-            parts.push('Loading post index...');
-          } else if (postSync.status === 'imported') {
-            parts.push('Post index updated.');
-          } else if (postSync.status === 'cached') {
-            parts.push('Post index unavailable; showing saved local post data.');
-          } else if (postSync.status === 'error') {
-            parts.push('Post index unavailable; title search still works.');
-          }
-          injectPostResults({
-            doc,
-            query: request.query,
-            postThreads,
-            now: now(),
-            status: parts.join(' '),
-            sortMode,
-            onSortChange: handleSortChange,
-            forumFilter,
-            onForumFilterChange: handleForumFilterChange,
-          });
+          return;
         }
+        const totalPosts = postThreads.reduce((sum, thread) => sum + (Array.isArray(thread.posts) ? thread.posts.length : 0), 0);
+        const parts = [`Post index: ${formatCount(totalPosts)} posts in ${formatCount(postThreads.length)} threads.`];
+        if (postSync.status === 'loading') {
+          parts.push('Loading post index...');
+        } else if (postSync.status === 'imported') {
+          parts.push('Post index updated.');
+        } else if (postSync.status === 'cached') {
+          parts.push('Post index unavailable; showing saved local post data.');
+        } else if (postSync.status === 'error') {
+          parts.push('Post index unavailable; title search still works.');
+        }
+        if (postSearching) {
+          parts.push('Searching post text...');
+        }
+        injectPostResults({
+          doc,
+          query: request.query,
+          postThreads,
+          precomputedMatches: postMatches,
+          now: now(),
+          status: parts.join(' '),
+          sortMode,
+          onSortChange: handleSortChange,
+          forumFilter,
+          onForumFilterChange: handleForumFilterChange,
+          onResultClick: saveResultClick,
+        });
+        restoreReturnPosition();
+      };
+
+      const rerender = () => {
+        renderTitle();
+        renderPostBlock();
         return titleUi;
       };
+
+      async function runPostSearch() {
+        const generation = ++postSearchGeneration;
+        if (!postActive()) {
+          postSearching = false;
+          postMatches = [];
+          postSearchedKey = '';
+          renderPostBlock();
+          return;
+        }
+        const key = `${request.query}\u0000${sortMode}\u0000${forumFilter}\u0000${postDataVersion}\u0000${postThreads.length}`;
+        if (key === postSearchedKey && !postSearching) {
+          renderPostBlock();
+          return;
+        }
+        postSearching = true;
+        renderPostBlock();
+        const result = await searchPostThreadsAsync(postThreads, request.query, {
+          now: now(),
+          allowedForums: PUBLIC_FORUMS,
+          forumFilter,
+          sortMode,
+          limit: POST_SEARCH_MAX_RESULTS,
+          isCancelled: () => generation !== postSearchGeneration,
+        });
+        if (generation !== postSearchGeneration || result === null) {
+          return;
+        }
+        postMatches = result;
+        postSearchedKey = key;
+        postSearching = false;
+        renderPostBlock();
+      }
+
       async function loadPostData(filter) {
         if (!postActive()) {
           return;
         }
+        const generation = ++postSearchGeneration;
+        postSearching = false;
         postSync.status = 'loading';
-        rerender();
+        renderPostBlock();
         try {
           if (!postDb) {
             postDb = await openPostDatabase(idb);
@@ -2557,6 +2823,7 @@
           postThreads = rows
             .map((row) => row.thread)
             .filter((thread) => thread && (currentFilter === DEFAULT_FORUM_FILTER || String(thread.forumId) === currentFilter));
+          postDataVersion += 1;
           postSync.loadedForums = postResult.loadedForums || 0;
           postSync.threadCount = postResult.threadCount || 0;
           postSync.postCount = postResult.postCount || 0;
@@ -2568,8 +2835,14 @@
           postSync.status = 'error';
           postSync.error = 'unexpected';
         }
-        rerender();
+        if (generation !== postSearchGeneration) {
+          return;
+        }
+        postSearchedKey = '';
+        renderPostBlock();
+        await runPostSearch();
       }
+
       const handleSortChange = (nextMode) => {
         const normalized = normalizeSortMode(nextMode);
         if (normalized === sortMode) {
@@ -2577,7 +2850,8 @@
         }
         sortMode = normalized;
         saveSortMode(storage, sortMode);
-        rerender();
+        renderTitle();
+        void runPostSearch();
       };
       const handleForumFilterChange = (nextFilter) => {
         const normalized = normalizeForumFilter(nextFilter);
@@ -2586,9 +2860,15 @@
         }
         forumFilter = normalized;
         saveForumFilter(storage, forumFilter);
-        rerender();
+        renderTitle();
+        postSearchGeneration += 1;
+        postMatches = [];
+        postSearchedKey = '';
+        postSearching = false;
         if (postActive()) {
-          Promise.resolve(loadPostData(forumFilter)).catch(() => {});
+          void loadPostData(forumFilter);
+        } else {
+          renderPostBlock();
         }
       };
       const handlePostSearchChange = (nextEnabled) => {
@@ -2599,23 +2879,33 @@
         postEnabled = enabled;
         writePostSearchEnabled(storage, postEnabled);
         if (!enabled) {
+          postSearchGeneration += 1;
+          postMatches = [];
+          postSearchedKey = '';
+          postSearching = false;
           postSync.status = 'skipped';
           rerender();
           return;
         }
         postSync.status = 'loading';
-        rerender();
-        Promise.resolve(loadPostData(forumFilter)).catch(() => {});
+        renderTitle();
+        renderPostBlock();
+        void loadPostData(forumFilter);
       };
 
       disconnectResultsObserver(doc);
       threads = await getThreads();
-      let ui = rerender();
-      watchLocalResults(doc, () => rerender());
+      let ui = renderTitle();
+      renderPostBlock();
+      watchLocalResults(
+        doc,
+        () => rerender(),
+        () => Boolean(doc.getElementById(RESULTS_ID)) && (!postActive() || Boolean(doc.getElementById(POST_RESULTS_ID))),
+      );
 
       if (postActive()) {
         await loadPostData(forumFilter);
-        ui = rerender();
+        ui = titleUi;
       }
 
       if (autoSync) {
@@ -2746,7 +3036,11 @@
     validatePostManifest,
     validatePostIndex,
     searchPostThreads,
+    searchPostThreadsAsync,
     buildPostExcerpt,
+    readReturnState,
+    clearReturnState,
+    samePageUrl,
     buildPostUrl,
     readPostSearchEnabled,
     writePostSearchEnabled,
@@ -2826,6 +3120,13 @@
 
   if (!getSearchPageInfo(window.location)) {
     return;
+  }
+  if (window.history && 'scrollRestoration' in window.history) {
+    try {
+      window.history.scrollRestoration = 'manual';
+    } catch {
+      // Ignore unsupported history settings.
+    }
   }
 
   const urlRequest = getSearchRequest(window.location);
